@@ -1,0 +1,82 @@
+services:
+  db:
+    image: mysql:8.4@sha256:a81d043930e51745522bd5c430961cf8286f0a23f0a9a2a6e0108f7ea71b0902
+    restart: unless-stopped
+    environment:
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:?set MYSQL_ROOT_PASSWORD in .env}
+      MYSQL_DATABASE: ${DB_NAME:?set DB_NAME in .env}
+      MYSQL_USER: ${DB_USER:?set DB_USER in .env}
+      MYSQL_PASSWORD: ${DB_PASSWORD:?set DB_PASSWORD in .env}
+    volumes:
+      - db-data:/var/lib/mysql
+    healthcheck:
+      test: ['CMD', 'mysqladmin', 'ping', '-h', '127.0.0.1', '-uroot', '-p$$MYSQL_ROOT_PASSWORD']
+      interval: 5s
+      timeout: 5s
+      retries: 30
+      start_period: 20s
+
+  api:
+    build:
+      context: .
+      target: dev
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      NODE_ENV: development
+      DB_HOST: db
+      DB_PORT: 3306
+    ports:
+      - '127.0.0.1:3000:3000'
+    volumes:
+      - .:/app
+      - api-node-modules:/app/node_modules
+    depends_on:
+      db:
+        condition: service_healthy
+
+  # Ephemeral MySQL for the test suite. Lives only under the `test` profile,
+  # runs on tmpfs (fresh schema on every start) and is never published to the host.
+  db-test:
+    profiles: ['test']
+    image: mysql:8.4@sha256:a81d043930e51745522bd5c430961cf8286f0a23f0a9a2a6e0108f7ea71b0902
+    restart: 'no'
+    environment:
+      MYSQL_ROOT_PASSWORD: ${TEST_DB_ROOT_PASSWORD:?set TEST_DB_ROOT_PASSWORD in .env}
+      MYSQL_DATABASE: ${TEST_DB_NAME:?set TEST_DB_NAME in .env}
+      MYSQL_USER: ${TEST_DB_USER:?set TEST_DB_USER in .env}
+      MYSQL_PASSWORD: ${TEST_DB_PASSWORD:?set TEST_DB_PASSWORD in .env}
+    tmpfs:
+      - /var/lib/mysql
+    healthcheck:
+      test: ['CMD', 'mysqladmin', 'ping', '-h', '127.0.0.1', '-uroot', '-p$$MYSQL_ROOT_PASSWORD']
+      interval: 2s
+      timeout: 5s
+      retries: 60
+      start_period: 10s
+
+  test:
+    profiles: ['test']
+    build:
+      context: .
+      target: dev
+    restart: 'no'
+    env_file: .env
+    environment:
+      NODE_ENV: test
+      DB_HOST: db-test
+      DB_PORT: 3306
+      DB_NAME: ${TEST_DB_NAME:?set TEST_DB_NAME in .env}
+      DB_USER: ${TEST_DB_USER:?set TEST_DB_USER in .env}
+      DB_PASSWORD: ${TEST_DB_PASSWORD:?set TEST_DB_PASSWORD in .env}
+    command: ['pnpm', 'vitest', 'run', '--coverage']
+    volumes:
+      - .:/app
+      - api-node-modules:/app/node_modules
+    depends_on:
+      db-test:
+        condition: service_healthy
+
+volumes:
+  db-data:
+  api-node-modules:
