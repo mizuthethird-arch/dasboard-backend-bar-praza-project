@@ -1,0 +1,374 @@
+openapi: 3.1.0
+info:
+  title: Bar Praza Staff Auth API
+  version: 1.0.0
+  description: |
+    Staff authentication for the panel and bar devices. Access and refresh tokens
+    travel only in HttpOnly cookies. Mutating requests must send the CSRF header
+    that matches the bp_csrf cookie. See docs/auth-cookies.md for the cookie table,
+    the __Host- prefix rules and the key rotation procedure.
+servers:
+  - url: /api/v1
+paths:
+  /staff/auth/login:
+    post:
+      summary: Log in with email and password
+      operationId: staffLogin
+      tags: [staff-auth]
+      security:
+        - csrfHeader: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/LoginRequest'
+      responses:
+        '200':
+          description: Logged in. Sets bp_s_at, bp_s_rt and bp_csrf cookies.
+          headers:
+            Cache-Control:
+              schema: { type: string, const: no-store }
+            Set-Cookie:
+              description: bp_s_at, bp_s_rt (and bp_csrf) cookies.
+              schema: { type: string }
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/StaffSessionResponse'
+        '400':
+          $ref: '#/components/responses/ValidationError'
+        '401':
+          $ref: '#/components/responses/InvalidCredentials'
+        '403':
+          $ref: '#/components/responses/NoPanelAccess'
+        '423':
+          $ref: '#/components/responses/Locked'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+  /staff/auth/pin:
+    post:
+      summary: Unlock a shared device with a staff PIN
+      operationId: staffPinLogin
+      tags: [staff-auth]
+      security:
+        - csrfHeader: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PinRequest'
+      responses:
+        '200':
+          description: PIN accepted. Sets bp_s_at and bp_s_rt cookies.
+          headers:
+            Cache-Control:
+              schema: { type: string, const: no-store }
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/StaffSessionResponse'
+        '400':
+          $ref: '#/components/responses/ValidationError'
+        '401':
+          $ref: '#/components/responses/WrongPin'
+        '403':
+          $ref: '#/components/responses/CsrfError'
+        '423':
+          $ref: '#/components/responses/Locked'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+  /staff/auth/switch:
+    post:
+      summary: Switch the active staff member on a shared device
+      operationId: staffSwitch
+      tags: [staff-auth]
+      security:
+        - staffAccessCookie: []
+          csrfHeader: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PinRequest'
+      responses:
+        '200':
+          description: Switched. Rotates bp_s_at and bp_s_rt cookies.
+          headers:
+            Cache-Control:
+              schema: { type: string, const: no-store }
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/StaffSessionResponse'
+        '400':
+          $ref: '#/components/responses/ValidationError'
+        '401':
+          $ref: '#/components/responses/SessionExpired'
+        '403':
+          $ref: '#/components/responses/CsrfError'
+        '423':
+          $ref: '#/components/responses/Locked'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+  /staff/auth/me:
+    get:
+      summary: Return the current staff session
+      operationId: staffMe
+      tags: [staff-auth]
+      security:
+        - staffAccessCookie: []
+      responses:
+        '200':
+          description: Current staff member and permissions.
+          headers:
+            Cache-Control:
+              description: Always no-store for this response.
+              schema: { type: string, const: no-store }
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/StaffSessionResponse'
+        '401':
+          $ref: '#/components/responses/SessionExpired'
+        '403':
+          $ref: '#/components/responses/NoPanelAccess'
+  /staff/auth/refresh:
+    post:
+      summary: Rotate the refresh token and issue a new access token
+      operationId: staffRefresh
+      tags: [staff-auth]
+      security:
+        - staffRefreshCookie: []
+          csrfHeader: []
+      responses:
+        '200':
+          description: Rotated. Sets new bp_s_at and bp_s_rt cookies.
+          headers:
+            Cache-Control:
+              schema: { type: string, const: no-store }
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/StaffSessionResponse'
+        '401':
+          $ref: '#/components/responses/RefreshReuse'
+        '403':
+          $ref: '#/components/responses/CsrfError'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+  /staff/auth/logout:
+    post:
+      summary: Log out the current session, or every session of the staff member
+      operationId: staffLogout
+      tags: [staff-auth]
+      security:
+        - staffAccessCookie: []
+          csrfHeader: []
+      parameters:
+        - name: all
+          in: query
+          required: false
+          description: When true, revoke every session and refresh token of the staff member.
+          schema:
+            type: boolean
+            default: false
+      responses:
+        '204':
+          description: Logged out. Clears bp_s_at, bp_s_rt and bp_csrf cookies.
+        '401':
+          $ref: '#/components/responses/SessionExpired'
+        '403':
+          $ref: '#/components/responses/CsrfError'
+components:
+  securitySchemes:
+    staffAccessCookie:
+      type: apiKey
+      in: cookie
+      name: __Host-bp_s_at
+      description: Access token cookie. Name is __Host-bp_s_at in production and bp_s_at in development.
+    staffRefreshCookie:
+      type: apiKey
+      in: cookie
+      name: bp_s_rt
+      description: Refresh token cookie, scoped to Path=/api/v1/staff/auth.
+    csrfHeader:
+      type: apiKey
+      in: header
+      name: X-CSRF-Token
+      description: Must equal the bp_csrf cookie value on every mutating request.
+  schemas:
+    LoginRequest:
+      type: object
+      additionalProperties: false
+      required: [email, password]
+      properties:
+        email:
+          type: string
+          format: email
+          maxLength: 254
+        password:
+          type: string
+          minLength: 1
+          maxLength: 1024
+        remember_device:
+          type: boolean
+          default: false
+          description: When true, the refresh cookie lasts STAFF_REMEMBERED_REFRESH_TTL_SECONDS.
+    PinRequest:
+      type: object
+      additionalProperties: false
+      required: [staff_id, pin]
+      properties:
+        staff_id:
+          type: string
+          format: uuid
+        pin:
+          type: string
+          pattern: '^[0-9]{4,8}$'
+    StaffSessionResponse:
+      type: object
+      required: [staff_id, display_name, role, permissions, expires_at]
+      properties:
+        staff_id:
+          type: string
+          format: uuid
+        display_name:
+          type: string
+        role:
+          type: string
+        permissions:
+          type: array
+          items:
+            type: string
+        expires_at:
+          type: string
+          format: date-time
+          description: Access token expiry in UTC.
+    ErrorEnvelope:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: object
+          required: [code, message]
+          properties:
+            code:
+              type: string
+              enum:
+                - invalid_credentials
+                - no_panel_access
+                - session_expired
+                - wrong_pin
+                - locked
+                - csrf
+                - validation_error
+                - rate_limited
+                - refresh_reuse
+            message:
+              type: string
+    WrongPinError:
+      allOf:
+        - $ref: '#/components/schemas/ErrorEnvelope'
+        - type: object
+          required: [error]
+          properties:
+            error:
+              type: object
+              required: [attempts_left]
+              properties:
+                attempts_left:
+                  type: integer
+                  minimum: 0
+    LockedError:
+      allOf:
+        - $ref: '#/components/schemas/ErrorEnvelope'
+        - type: object
+          required: [error]
+          properties:
+            error:
+              type: object
+              required: [locked_until]
+              properties:
+                locked_until:
+                  type: string
+                  format: date-time
+  responses:
+    ValidationError:
+      description: Request body failed validation.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorEnvelope'
+          example:
+            error: { code: validation_error, message: 'pin must be 4 to 8 digits' }
+    InvalidCredentials:
+      description: Email or password is wrong.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorEnvelope'
+          example:
+            error: { code: invalid_credentials, message: 'Invalid email or password' }
+    NoPanelAccess:
+      description: The staff member's role does not grant panel access.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorEnvelope'
+          example:
+            error: { code: no_panel_access, message: 'Role has no panel access' }
+    SessionExpired:
+      description: Access token is missing, expired or its session was revoked.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorEnvelope'
+          example:
+            error: { code: session_expired, message: 'Session expired' }
+    WrongPin:
+      description: PIN is wrong. attempts_left shows remaining tries before lockout.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/WrongPinError'
+          example:
+            error: { code: wrong_pin, message: 'Wrong PIN', attempts_left: 2 }
+    Locked:
+      description: Too many failed attempts. The account or PIN is locked until locked_until.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/LockedError'
+          example:
+            error:
+              { code: locked, message: 'Account locked', locked_until: '2026-11-07T17:10:00.000Z' }
+    CsrfError:
+      description: CSRF header is missing or does not match the bp_csrf cookie, or the Origin is not allowed.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorEnvelope'
+          example:
+            error: { code: csrf, message: 'CSRF token mismatch' }
+    RateLimited:
+      description: Too many requests. Retry after the Retry-After delay.
+      headers:
+        Retry-After:
+          schema: { type: integer }
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorEnvelope'
+          example:
+            error: { code: rate_limited, message: 'Too many requests' }
+    RefreshReuse:
+      description: The refresh token was already used or revoked. The whole token family is revoked and the user must log in again.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorEnvelope'
+          example:
+            error: { code: refresh_reuse, message: 'Refresh token reuse detected' }
