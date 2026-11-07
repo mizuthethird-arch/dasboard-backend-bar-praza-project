@@ -65,6 +65,20 @@ jobs:
       - name: Install (frozen lockfile)
         run: pnpm install --frozen-lockfile
 
+      - name: Generate throwaway JWT signing key
+        run: |
+          node --input-type=module <<'EOF'
+          import { generateKeyPairSync } from 'node:crypto';
+          import { appendFileSync } from 'node:fs';
+          const { privateKey } = generateKeyPairSync('ec', { namedCurve: 'P-256' });
+          const { x, y, d } = privateKey.export({ format: 'jwk' });
+          const keys = [{ kid: 'ci-test', kty: 'EC', crv: 'P-256', x, y, d }];
+          appendFileSync(
+            process.env.GITHUB_ENV,
+            `JWT_SIGNING_KEYS=${JSON.stringify(keys)}\nJWT_ACTIVE_KID=ci-test\n`,
+          );
+          EOF
+
       - name: Lint
         run: pnpm lint
 
