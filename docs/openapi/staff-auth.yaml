@@ -66,7 +66,7 @@ paths:
         to an account, so the response reveals nothing about accounts. The link is
         sent only when the email belongs to an active staff member. It is valid for
         15 minutes and works once. Requesting a new link invalidates earlier ones.
-        Limits: a second request for the same email within 2 minutes is refused, and 10 requests per IP in 15 minutes are allowed (429).
+        Limits: a second request for the same email within 30 seconds is refused, and 10 requests per IP in 15 minutes are allowed (429).
       operationId: staffMagicLinkRequest
       tags: [staff-auth]
       security:
