@@ -119,11 +119,13 @@ paths:
                 type: object
                 description: Same body as GET /staff/auth/me.
         '400':
-          description: Unknown or malformed token (code invalid_link).
+          description: >-
+            Unknown or malformed token (code invalid_link). Wrong code (code invalid_code),
+            with attempts_left at the top level. Malformed body (VALIDATION_ERROR).
         '403':
           $ref: '#/components/responses/NoPanelAccess'
         '410':
-          description: Link expired or already used (code link_expired).
+          description: Link or code expired, used, or locked after five wrong codes (code link_expired).
         '429':
           $ref: '#/components/responses/RateLimited'
   /staff/auth/pin:
@@ -293,15 +295,29 @@ components:
           type: boolean
           description: When true, the verified session also sets the remembered device cookie.
     MagicLinkVerify:
-      type: object
-      additionalProperties: false
-      required: [token]
-      properties:
-        token:
-          type: string
-          minLength: 1
-          maxLength: 200
-          description: The raw token from the email fragment. Sent in the body, never in the URL.
+      description: Send either the link token, or the email and the six-digit code.
+      oneOf:
+        - type: object
+          additionalProperties: false
+          required: [token]
+          properties:
+            token:
+              type: string
+              minLength: 1
+              maxLength: 200
+              description: The raw token from the email fragment. Sent in the body, never in the URL.
+        - type: object
+          additionalProperties: false
+          required: [email, code]
+          properties:
+            email:
+              type: string
+              format: email
+              maxLength: 190
+            code:
+              type: string
+              maxLength: 12
+              description: The six-digit code. Spaces are ignored.
     LoginRequest:
       type: object
       additionalProperties: false
