@@ -4,11 +4,11 @@ This page covers the cookies, environment variables and key rotation for the sta
 
 ## Cookie table
 
-| Cookie                                     | Flags                                 | Path                 | Max-Age                                                                                                       | Purpose                                                                                  |
-| ------------------------------------------ | ------------------------------------- | -------------------- | ------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------- |
-| `bp_s_at` (`__Host-bp_s_at` in production) | HttpOnly; Secure; SameSite=Lax        | `/`                  | 900 (STAFF_ACCESS_TTL_SECONDS)                                                                                | Short-lived access token, sent on every API call                                         |
-| `bp_s_rt`                                  | HttpOnly; Secure; SameSite=Strict     | `/api/v1/staff/auth` | 43200 (panel, STAFF_REFRESH_TTL_SECONDS) or 2592000 (remembered device, STAFF_REMEMBERED_REFRESH_TTL_SECONDS) | Opaque refresh token. Only sent to the auth routes                                       |
-| `bp_csrf` (`__Host-bp_csrf` in production) | not HttpOnly; Secure; SameSite=Strict | `/`                  | Same as `bp_s_rt` for the same session                                                                        | Double-submit CSRF value. JavaScript reads it and echoes it in the `X-CSRF-Token` header |
+| Cookie                                     | Flags                                 | Path                 | Max-Age                                                                                                      | Purpose                                                                                  |
+| ------------------------------------------ | ------------------------------------- | -------------------- | ------------------------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------- |
+| `bp_s_at` (`__Host-bp_s_at` in production) | HttpOnly; Secure; SameSite=Lax        | `/`                  | 900 (STAFF_ACCESS_TTL_SECONDS)                                                                               | Short-lived access token, sent on every API call                                         |
+| `bp_s_rt`                                  | HttpOnly; Secure; SameSite=Strict     | `/api/v1/staff/auth` | 43200 (panel, STAFF_REFRESH_TTL_SECONDS) or 604800 (remembered device, STAFF_REMEMBERED_REFRESH_TTL_SECONDS) | Opaque refresh token. Only sent to the auth routes                                       |
+| `bp_csrf` (`__Host-bp_csrf` in production) | not HttpOnly; Secure; SameSite=Strict | `/`                  | Same as `bp_s_rt` for the same session                                                                       | Double-submit CSRF value. JavaScript reads it and echoes it in the `X-CSRF-Token` header |
 
 `bp_csrf` must be readable by the front end, so it is the only one of the three that is not HttpOnly. The access and refresh cookies are never readable from JavaScript.
 
@@ -37,19 +37,19 @@ Refresh tokens are opaque random strings. The database stores only their SHA-256
 
 ## Environment variables
 
-| Variable                               | Default                                 | Notes                                                                                    |
-| -------------------------------------- | --------------------------------------- | ---------------------------------------------------------------------------------------- |
-| `JWT_SIGNING_KEYS`                     | none (required)                         | Comma-separated `kid:secret` list. Holds every key that may still verify an access token |
-| `JWT_ACTIVE_KID`                       | none (required)                         | The `kid` used to sign new access tokens. Must be in `JWT_SIGNING_KEYS`                  |
-| `STAFF_ACCESS_TTL_SECONDS`             | `900`                                   | Access token lifetime                                                                    |
-| `STAFF_REFRESH_TTL_SECONDS`            | `43200`                                 | Panel refresh token lifetime                                                             |
-| `STAFF_REMEMBERED_REFRESH_TTL_SECONDS` | `2592000`                               | Refresh token lifetime for a remembered device                                           |
-| `COOKIE_SECURE`                        | `true`                                  | `false` only with an explicit setting, never by default                                  |
-| `COOKIE_NAME_PREFIX`                   | `__Host-` in production, `""` otherwise | Prefix for all three cookie names                                                        |
-| `CSRF_ALLOWED_ORIGINS`                 | none                                    | Comma-separated origins allowed to call mutating routes                                  |
-| `JWT_ISSUER`                           | `bar-praza-api`                         | Expected `iss` claim                                                                     |
-| `JWT_AUDIENCE_STAFF`                   | `staff`                                 | Expected `aud` claim for staff access tokens                                             |
-| `JWT_CLOCK_SKEW_SECONDS`               | `30`                                    | Leeway applied to `exp` and `nbf` checks                                                 |
+| Variable                               | Default                                 | Notes                                                                                          |
+| -------------------------------------- | --------------------------------------- | ---------------------------------------------------------------------------------------------- |
+| `JWT_SIGNING_KEYS`                     | none (required)                         | Comma-separated `kid:secret` list. Holds every key that may still verify an access token       |
+| `JWT_ACTIVE_KID`                       | none (required)                         | The `kid` used to sign new access tokens. Must be in `JWT_SIGNING_KEYS`                        |
+| `STAFF_ACCESS_TTL_SECONDS`             | `900`                                   | Access token lifetime                                                                          |
+| `STAFF_REFRESH_TTL_SECONDS`            | `43200`                                 | Panel refresh token lifetime                                                                   |
+| `STAFF_REMEMBERED_REFRESH_TTL_SECONDS` | `604800`                                | Fixed lifetime of a session opened from a remembered device (7 days). Refresh never extends it |
+| `COOKIE_SECURE`                        | `true`                                  | `false` only with an explicit setting, never by default                                        |
+| `COOKIE_NAME_PREFIX`                   | `__Host-` in production, `""` otherwise | Prefix for all three cookie names                                                              |
+| `CSRF_ALLOWED_ORIGINS`                 | none                                    | Comma-separated origins allowed to call mutating routes                                        |
+| `JWT_ISSUER`                           | `bar-praza-api`                         | Expected `iss` claim                                                                           |
+| `JWT_AUDIENCE_STAFF`                   | `staff`                                 | Expected `aud` claim for staff access tokens                                                   |
+| `JWT_CLOCK_SKEW_SECONDS`               | `30`                                    | Leeway applied to `exp` and `nbf` checks                                                       |
 
 ## Key rotation
 
