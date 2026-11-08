@@ -46,6 +46,86 @@ paths:
           $ref: '#/components/responses/Locked'
         '429':
           $ref: '#/components/responses/RateLimited'
+  /staff/auth/csrf:
+    get:
+      summary: Issue the bp_csrf cookie for pages that run before sign-in
+      operationId: staffCsrfCookie
+      tags: [staff-auth]
+      responses:
+        '204':
+          description: Sets the bp_csrf cookie. No body.
+          headers:
+            Set-Cookie:
+              description: bp_csrf cookie (readable by JS, SameSite=Strict).
+              schema: { type: string }
+  /staff/auth/magic-link:
+    post:
+      summary: Email a one-time sign-in link to a staff member
+      description: |
+        Always answers 202 for a well-formed request, whether or not the email belongs
+        to an account, so the response reveals nothing about accounts. The link is
+        sent only when the email belongs to an active staff member. It is valid for
+        15 minutes and works once. Requesting a new link invalidates earlier ones.
+        Limits: 3 requests per email and 10 per IP in 15 minutes (429).
+      operationId: staffMagicLinkRequest
+      tags: [staff-auth]
+      security:
+        - csrfHeader: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/MagicLinkRequest'
+      responses:
+        '202':
+          description: Request accepted. No body.
+        '400':
+          $ref: '#/components/responses/ValidationError'
+        '403':
+          description: Missing or mismatched CSRF header.
+        '429':
+          $ref: '#/components/responses/RateLimited'
+  /staff/auth/magic-link/verify:
+    post:
+      summary: Exchange a sign-in link for a session
+      description: |
+        POST, not GET, so email link scanners that open URLs do not spend the link.
+        The token travels in the body and never in the URL. A valid link sets
+        bp_s_at and bp_s_rt, and bp_dev when the link asked to remember the device.
+        The response body matches GET /staff/auth/me.
+      operationId: staffMagicLinkVerify
+      tags: [staff-auth]
+      security:
+        - csrfHeader: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/MagicLinkVerify'
+      responses:
+        '200':
+          description: Signed in. Sets session cookies.
+          headers:
+            Cache-Control:
+              schema: { type: string, const: no-store }
+            Set-Cookie:
+              description: bp_s_at, bp_s_rt, bp_csrf and (when remembered) __Secure-bp_dev.
+              schema: { type: string }
+          content:
+            application/json:
+              schema:
+                type: object
+                description: Same body as GET /staff/auth/me.
+        '400':
+          description: Unknown or malformed token (code invalid_link).
+        '403':
+          $ref: '#/components/responses/NoPanelAccess'
+        '410':
+          description: Link expired or already used (code link_expired).
+        '429':
+          $ref: '#/components/responses/RateLimited'
   /staff/auth/pin:
     post:
       summary: Unlock a shared device with a staff PIN
@@ -200,6 +280,28 @@ components:
       name: X-CSRF-Token
       description: Must equal the bp_csrf cookie value on every mutating request.
   schemas:
+    MagicLinkRequest:
+      type: object
+      additionalProperties: false
+      required: [email]
+      properties:
+        email:
+          type: string
+          format: email
+          maxLength: 190
+        remember_device:
+          type: boolean
+          description: When true, the verified session also sets the remembered device cookie.
+    MagicLinkVerify:
+      type: object
+      additionalProperties: false
+      required: [token]
+      properties:
+        token:
+          type: string
+          minLength: 1
+          maxLength: 200
+          description: The raw token from the email fragment. Sent in the body, never in the URL.
     LoginRequest:
       type: object
       additionalProperties: false
