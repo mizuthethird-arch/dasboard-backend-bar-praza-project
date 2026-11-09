@@ -283,7 +283,7 @@ paths:
         - staffAccessCookie: []
       responses:
         '200':
-          description: Current staff member and permissions.
+          description: Current staff member and permissions. has_pin says whether a PIN is set, so the client knows when to ask for one.
           headers:
             Cache-Control:
               description: Always no-store for this response.
@@ -343,6 +343,49 @@ paths:
           $ref: '#/components/responses/SessionExpired'
         '403':
           $ref: '#/components/responses/CsrfError'
+  /staff/me/pin:
+    put:
+      summary: Set my own PIN (forgot PIN)
+      description: |
+        The person sets their own new four-digit PIN. The session must be a full sign-in
+        (password, Google or magic link). A PIN session gets 403 pin_session_not_allowed.
+        The PIN must not be a repeated or sequential run, a common pattern, or the current
+        PIN. It is stored as an argon2id hash. In one transaction it clears the staff lock
+        and the lock of the current remembered device (from bp_dev, when it belongs to this
+        person), and writes a pin.self_reset audit event. Limit: 5 calls per person per
+        hour (429). Answers 204 with no body and no Set-Cookie.
+      operationId: staffSelfPinSet
+      tags: [staff-auth]
+      security:
+        - staffAccessCookie: []
+        - csrfHeader: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SelfPinRequest'
+      responses:
+        '204':
+          description: PIN set. No body.
+        '400':
+          $ref: '#/components/responses/ValidationError'
+        '403':
+          description: |
+            csrf (missing or mismatched CSRF header, or a bad Origin), or
+            pin_session_not_allowed (the session was opened with the PIN).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+        '422':
+          description: The PIN breaks the rules (weak_pin). Lists the reasons.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WeakPinError'
+        '429':
+          $ref: '#/components/responses/RateLimited'
 components:
   securitySchemes:
     staffAccessCookie:
@@ -459,10 +502,33 @@ components:
         pin:
           type: string
           pattern: '^[0-9]{4,8}$'
+    SelfPinRequest:
+      type: object
+      required: [new_pin]
+      additionalProperties: false
+      properties:
+        new_pin:
+          { type: string, maxLength: 64, description: Exactly four digits, sent as a string. }
+    WeakPinError:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: object
+          required: [code, message, reasons]
+          properties:
+            code: { type: string, const: weak_pin }
+            message: { type: string }
+            reasons:
+              type: array
+              items:
+                type: string
+                enum: [not_four_digits, repeated, sequential, common, same_as_current]
     StaffSessionResponse:
       type: object
       required: [staff_id, display_name, role, permissions, expires_at]
       properties:
+        has_pin: { type: boolean, description: True when this person has a PIN set. }
         staff_id:
           type: string
           format: uuid
