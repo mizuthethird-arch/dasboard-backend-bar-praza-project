@@ -128,6 +128,85 @@ paths:
           description: Link or code expired, used, or locked after five wrong codes (code link_expired).
         '429':
           $ref: '#/components/responses/RateLimited'
+  /staff/auth/password/forgot:
+    post:
+      summary: Email a staff password reset link
+      description: |
+        Always answers 202 for a well-formed request, whether or not the email belongs
+        to an active staff member, so the response reveals nothing about accounts. The
+        link is sent only to an active staff member. It is valid for 30 minutes and works
+        once. Requesting a new link invalidates earlier unused links. Limits: 3 requests
+        per email per hour, and 10 requests per IP in 15 minutes (429). Sets no cookie.
+      operationId: staffPasswordForgot
+      tags: [staff-auth]
+      security:
+        - csrfHeader: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PasswordForgot'
+      responses:
+        '202':
+          description: Request accepted. No body.
+        '400':
+          $ref: '#/components/responses/ValidationError'
+        '403':
+          description: Missing or mismatched CSRF header.
+        '429':
+          $ref: '#/components/responses/RateLimited'
+  /staff/auth/password/reset:
+    post:
+      summary: Set a new staff password with a reset link
+      description: |
+        Checks the password rules, then in one transaction: locks the link, checks it is
+        open and the staff membership is still active, sets the new Argon2id hash, marks
+        the link used, revokes every session and refresh token of the person, and
+        invalidates their other reset links and magic links. Writes a password.reset
+        audit event and emails a notice. Does not sign the person in. Sets no cookie.
+        Rules: at least 10 and at most 128 characters, not the email, not a common
+        password. A weak password does not spend the link. Limit: 20 attempts per IP in
+        15 minutes (429).
+      operationId: staffPasswordReset
+      tags: [staff-auth]
+      security:
+        - csrfHeader: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PasswordReset'
+      responses:
+        '204':
+          description: Password changed. No body and no Set-Cookie.
+        '400':
+          description: The link is not valid (invalid_link), or the body is malformed.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+        '403':
+          description: The staff membership is no longer active (no_panel_access).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+        '410':
+          description: The link was used, expired, or replaced by a newer one (link_expired).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+        '422':
+          description: The new password breaks the rules (weak_password). Lists the reasons.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WeakPasswordError'
+        '429':
+          $ref: '#/components/responses/RateLimited'
   /staff/auth/pin:
     post:
       summary: Unlock a shared device with a staff PIN
@@ -204,7 +283,7 @@ paths:
         - staffAccessCookie: []
       responses:
         '200':
-          description: Current staff member. role is the key (owner | floor | kitchen), role_name the display name, display_name the person, permissions every granted key. has_pin says whether a PIN is set.
+          description: Current staff member. role is the key (owner | floor | kitchen), role_name the display name, display_name the person, permissions every granted key. has_pin says whether a PIN is set, so the client knows when to ask for one.
           headers:
             Cache-Control:
               description: Always no-store for this response.
@@ -264,6 +343,49 @@ paths:
           $ref: '#/components/responses/SessionExpired'
         '403':
           $ref: '#/components/responses/CsrfError'
+  /staff/me/pin:
+    put:
+      summary: Set my own PIN (forgot PIN)
+      description: |
+        The person sets their own new four-digit PIN. The session must be a full sign-in
+        (password, Google or magic link). A PIN session gets 403 pin_session_not_allowed.
+        The PIN must not be a repeated or sequential run, a common pattern, or the current
+        PIN. It is stored as an argon2id hash. In one transaction it clears the staff lock
+        and the lock of the current remembered device (from bp_dev, when it belongs to this
+        person), and writes a pin.self_reset audit event. Limit: 5 calls per person per
+        hour (429). Answers 204 with no body and no Set-Cookie.
+      operationId: staffSelfPinSet
+      tags: [staff-auth]
+      security:
+        - staffAccessCookie: []
+        - csrfHeader: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SelfPinRequest'
+      responses:
+        '204':
+          description: PIN set. No body.
+        '400':
+          $ref: '#/components/responses/ValidationError'
+        '403':
+          description: |
+            csrf (missing or mismatched CSRF header, or a bad Origin), or
+            pin_session_not_allowed (the session was opened with the PIN).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+        '422':
+          description: The PIN breaks the rules (weak_pin). Lists the reasons.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WeakPinError'
+        '429':
+          $ref: '#/components/responses/RateLimited'
 components:
   securitySchemes:
     staffAccessCookie:
@@ -318,6 +440,40 @@ components:
               type: string
               maxLength: 12
               description: The six-digit code. Spaces are ignored.
+    PasswordForgot:
+      type: object
+      required: [email]
+      additionalProperties: false
+      properties:
+        email: { type: string, format: email, maxLength: 190 }
+    PasswordReset:
+      type: object
+      required: [token, new_password]
+      additionalProperties: false
+      properties:
+        token:
+          {
+            type: string,
+            minLength: 1,
+            maxLength: 200,
+            description: The raw token from the reset link.,
+          }
+        new_password: { type: string, minLength: 1, maxLength: 1024 }
+    WeakPasswordError:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: object
+          required: [code, message, reasons]
+          properties:
+            code: { type: string, const: weak_password }
+            message: { type: string }
+            reasons:
+              type: array
+              items:
+                type: string
+                enum: [too_short, too_long, same_as_email, too_common]
     LoginRequest:
       type: object
       additionalProperties: false
@@ -346,10 +502,33 @@ components:
         pin:
           type: string
           pattern: '^[0-9]{4,8}$'
+    SelfPinRequest:
+      type: object
+      required: [new_pin]
+      additionalProperties: false
+      properties:
+        new_pin:
+          { type: string, maxLength: 64, description: Exactly four digits, sent as a string. }
+    WeakPinError:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: object
+          required: [code, message, reasons]
+          properties:
+            code: { type: string, const: weak_pin }
+            message: { type: string }
+            reasons:
+              type: array
+              items:
+                type: string
+                enum: [not_four_digits, repeated, sequential, common, same_as_current]
     StaffSessionResponse:
       type: object
       required: [staff_id, display_name, role, permissions, expires_at]
       properties:
+        has_pin: { type: boolean, description: True when this person has a PIN set. }
         staff_id:
           type: string
           format: uuid
