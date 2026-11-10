@@ -204,7 +204,7 @@ paths:
         - staffAccessCookie: []
       responses:
         '200':
-          description: Current staff member and permissions.
+          description: Current staff member. role is the key (owner | floor | kitchen), role_name the display name, display_name the person, permissions every granted key. has_pin says whether a PIN is set.
           headers:
             Cache-Control:
               description: Always no-store for this response.
