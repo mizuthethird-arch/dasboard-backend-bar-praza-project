@@ -89,8 +89,17 @@ jobs:
       - name: Format check
         run: pnpm format:check
 
-      - name: Tests with coverage (gate 98%)
-        run: pnpm test:coverage
+      - name: Tests with coverage (gate 98%, no skipped suites)
+        run: pnpm test:ci
+
+      - name: Upload coverage report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: coverage-report
+          path: coverage/
+          retention-days: 14
+          if-no-files-found: error
 
       - name: Build
         run: pnpm build
