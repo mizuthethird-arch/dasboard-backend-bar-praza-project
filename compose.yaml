@@ -82,7 +82,7 @@ services:
       DB_NAME: ${TEST_DB_NAME:?set TEST_DB_NAME in .env}
       DB_USER: ${TEST_DB_USER:?set TEST_DB_USER in .env}
       DB_PASSWORD: ${TEST_DB_PASSWORD:?set TEST_DB_PASSWORD in .env}
-    command: ['pnpm', 'vitest', 'run', '--coverage']
+    command: ['pnpm', 'test:ci']
     volumes:
       - .:/app
       - api-node-modules:/app/node_modules
