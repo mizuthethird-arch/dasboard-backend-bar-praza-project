@@ -1,0 +1,735 @@
+import { randomBytes } from 'node:crypto';
+import { Router, type NextFunction, type Request, type Response } from 'express';
+import type { AuditLogger } from '../audit/audit-logger.js';
+import type { DbPool } from '../db/pool.js';
+import { loginStaff, type LoginDeps } from '../auth/login.service.js';
+import { loginRequestSchema, LOGIN_VALIDATION_MESSAGE } from '../auth/dto/login-request.dto.js';
+import { toLoginResponseDto } from '../auth/dto/login-response.dto.js';
+import type { SessionService } from '../auth/session.service.js';
+import type { RefreshTokenService } from '../auth/refresh-token.service.js';
+import { createLoginLimiter } from '../middleware/rate-limit.js';
+import { requestContext, type RequestContext } from '../middleware/request-context.js';
+import {
+  requireStaff,
+  type StaffAuthDeps,
+  type StaffPrincipal,
+} from '../middleware/require-staff.js';
+import { parseCookies } from '../middleware/cookies.js';
+import { csrfProtection } from '../middleware/csrf.js';
+import {
+  cookieSpec,
+  serializeCookie,
+  clearCookieHeader,
+  type CookieConfig,
+  type CookieSpec,
+} from '../auth/cookies.js';
+import {
+  signStaffAccessToken,
+  verifyStaffAccessToken,
+  type SigningKey,
+  type StaffAccessClaims,
+} from '../auth/staff-token.js';
+import { findUserById } from '../auth/repositories/user.repository.js';
+import { findSessionStaffById } from '../auth/repositories/session.repository.js';
+import { findStaffById, markStaffAccess } from '../auth/repositories/staff.repository.js';
+import { findVenueById } from '../auth/repositories/venue.repository.js';
+import type { DeviceTokenService, DeviceUnlockResult } from '../auth/device-token.service.js';
+import { toDeviceViewDto } from '../auth/dto/device-view.dto.js';
+import { pinRequestSchema, PIN_VALIDATION_MESSAGE } from '../auth/dto/pin-request.dto.js';
+import { toMeViewDto } from '../auth/dto/me-view.dto.js';
+import {
+  magicLinkRequestSchema,
+  magicLinkVerifySchema,
+  MAGIC_LINK_VALIDATION_MESSAGE,
+  MAGIC_LINK_VERIFY_VALIDATION_MESSAGE,
+} from '../auth/dto/magic-link-request.dto.js';
+import type { MagicLinkService } from '../auth/magic-link.service.js';
+import { pickLocale } from '../mail/templates/staff-magic-link.js';
+import { selfPinSchema, SELF_PIN_VALIDATION_MESSAGE } from '../auth/dto/self-pin.dto.js';
+import type { SelfPinService } from '../auth/self-pin.service.js';
+import { findStaffPin } from '../auth/repositories/staff-pin.repository.js';
+
+export interface StaffSigningConfig {
+  keys: ReadonlyArray<SigningKey>;
+  activeKid: string;
+  issuer: string;
+  audience: string;
+  clockSkewSeconds: number;
+}
+
+export interface StaffAuthRouterDeps {
+  pool: DbPool;
+  sessions: SessionService;
+  refreshTokens: RefreshTokenService;
+  devices: DeviceTokenService;
+  magicLinks: MagicLinkService;
+  audit: AuditLogger;
+  cookies: CookieConfig;
+  signing: StaffSigningConfig;
+  accessTtlSeconds: number;
+  refreshTtlSeconds: number;
+  csrfAllowedOrigins: ReadonlyArray<string>;
+  /** Used by requireStaff to resolve the role name into permissions. */
+  permissionsForRole: StaffAuthDeps['permissionsForRole'];
+  selfPins: SelfPinService;
+}
+
+/** Every route below mounts requestContext() or requireStaff() before its handler. */
+type ContextRequest = Request & { context: RequestContext };
+type AuthenticatedRequest = Request & { staff: StaffPrincipal };
+
+interface AuthCookieValues {
+  access: string;
+  refresh: string;
+  csrf: string;
+  /** Raw remembered-device token. Set only when the login asked to remember the device. */
+  device?: string | undefined;
+}
+
+function verifyConfig(deps: StaffAuthRouterDeps): StaffSigningConfig {
+  return deps.signing;
+}
+
+function randomToken(): string {
+  return randomBytes(32).toString('base64url');
+}
+
+const ERROR_SESSION_EXPIRED = { error: { code: 'session_expired', message: 'Session expired' } };
+const DEVICE_NOT_REMEMBERED = {
+  error: { code: 'device_not_remembered', message: 'This device is not remembered' },
+};
+const DEVICE_REVOKED = { error: { code: 'device_revoked', message: 'Device is no longer valid' } };
+
+export function createStaffAuthRouter(deps: StaffAuthRouterDeps): Router {
+  const router = Router();
+  const loginLimiter = createLoginLimiter();
+  const loginDeps: LoginDeps = { pool: deps.pool, sessions: deps.sessions, audit: deps.audit };
+  const accessSpec: CookieSpec = cookieSpec('staff_access', deps.cookies, {
+    maxAgeSeconds: deps.accessTtlSeconds,
+  });
+  const refreshSpec: CookieSpec = cookieSpec('staff_refresh', deps.cookies, {
+    maxAgeSeconds: deps.refreshTtlSeconds,
+  });
+  const csrfSpec: CookieSpec = cookieSpec('csrf', deps.cookies, {
+    maxAgeSeconds: deps.refreshTtlSeconds,
+  });
+  const deviceSpec: CookieSpec = cookieSpec('device', deps.cookies);
+  const csrfCookieName = `${deps.cookies.prefix}bp_csrf`;
+  const csrf = csrfProtection({
+    allowedOrigins: deps.csrfAllowedOrigins,
+    csrfCookieName,
+  });
+  const requireAuth = requireStaff({
+    accessCookieName: accessSpec.name,
+    verifyAccess: async (token) => verifyStaffAccessToken(token, verifyConfig(deps)),
+    isSessionAndStaffActive: (sid, stf) => deps.sessions.isActive(sid, stf),
+    permissionsForRole: deps.permissionsForRole,
+  });
+
+  /** Sets the access, refresh and CSRF cookies in one header. CSRF is readable by JS. */
+  function setAuthCookies(res: Response, values: AuthCookieValues): void {
+    res.setHeader('Cache-Control', 'no-store');
+    const lines = [
+      serializeCookie(accessSpec, values.access),
+      serializeCookie(refreshSpec, values.refresh),
+      serializeCookie(csrfSpec, values.csrf),
+    ];
+    if (values.device !== undefined) {
+      lines.push(serializeCookie(deviceSpec, values.device));
+    }
+    res.setHeader('Set-Cookie', lines);
+  }
+
+  function clearAuthCookies(res: Response): void {
+    res.setHeader('Cache-Control', 'no-store');
+    res.setHeader('Set-Cookie', [
+      clearCookieHeader(accessSpec),
+      clearCookieHeader(refreshSpec),
+      clearCookieHeader(csrfSpec),
+    ]);
+  }
+
+  function issueAccessToken(claims: StaffAccessClaims): Promise<string> {
+    return signStaffAccessToken(claims, verifyConfig(deps), deps.accessTtlSeconds);
+  }
+
+  /** Maps a failed PIN unlock to its status and body. Attempt counts sit at the top level. */
+  function sendUnlockFailure(
+    res: Response,
+    failure: Exclude<DeviceUnlockResult, { ok: true }>,
+  ): void {
+    switch (failure.reason) {
+      case 'not_remembered':
+        res.status(404).json(DEVICE_NOT_REMEMBERED);
+        return;
+      case 'revoked':
+        res.setHeader('Set-Cookie', clearCookieHeader(deviceSpec));
+        res.status(401).json(DEVICE_REVOKED);
+        return;
+      case 'locked':
+        res.status(423).json({
+          error: { code: 'locked', message: 'PIN temporarily locked' },
+          locked_until: failure.lockedUntil.toISOString(),
+        });
+        return;
+      case 'no_pin':
+        res
+          .status(404)
+          .json({ error: { code: 'pin_not_set', message: 'No PIN is set for this person' } });
+        return;
+      case 'wrong_pin':
+        res.status(401).json({
+          error: { code: 'wrong_pin', message: 'Wrong PIN' },
+          attempts_left: failure.attemptsLeft,
+        });
+        return;
+    }
+  }
+
+  // ── POST /api/v1/staff/auth/login ─────────────────────────────────────────
+  router.post(
+    '/api/v1/staff/auth/login',
+    loginLimiter,
+    requestContext(),
+    async (req: Request, res: Response, next: NextFunction): Promise<void> => {
+      try {
+        const parsed = loginRequestSchema.safeParse(req.body);
+        if (!parsed.success) {
+          res
+            .status(400)
+            .json({ error: { code: 'VALIDATION_ERROR', message: LOGIN_VALIDATION_MESSAGE } });
+          return;
+        }
+
+        const result = await loginStaff(
+          loginDeps,
+          parsed.data.email,
+          parsed.data.password,
+          (req as ContextRequest).context,
+        );
+        if (!result.ok) {
+          if (result.error.kind === 'no_staff_access') {
+            res
+              .status(403)
+              .json({ error: { code: 'FORBIDDEN', message: 'No panel access for this account' } });
+            return;
+          }
+          res
+            .status(401)
+            .json({ error: { code: 'INVALID_CREDENTIALS', message: 'Invalid credentials' } });
+          return;
+        }
+
+        const access = await issueAccessToken({
+          sub: result.user.id,
+          sid: result.sessionId,
+          stf: result.staff.id,
+          vid: result.staff.venueId,
+          rol: result.staff.role,
+          amr: 'password',
+        });
+        const refresh = await deps.refreshTokens.issue({
+          sessionId: result.sessionId,
+          ttlSeconds: deps.refreshTtlSeconds,
+        });
+
+        // A password sign-in proves the person, so it clears a PIN lock on this device.
+        const deviceToken = parseCookies(req.headers.cookie).get(deviceSpec.name);
+        if (deviceToken !== undefined && deviceToken !== '') {
+          await deps.devices.clearPinLock(deviceToken, result.staff.id);
+        }
+
+        let device: string | undefined;
+        if (parsed.data.remember_device === true) {
+          const remembered = await deps.devices.remember({
+            venueId: result.staff.venueId,
+            staffId: result.staff.id,
+            sessionId: result.sessionId,
+            existingToken: parseCookies(req.headers.cookie).get(deviceSpec.name) ?? null,
+          });
+          device = remembered.token;
+        }
+
+        setAuthCookies(res, { access, refresh: refresh.token, csrf: randomToken(), device });
+        res.status(200).json(toLoginResponseDto(result.user, result.staff));
+      } catch (error) {
+        next(error);
+      }
+    },
+  );
+
+  // ── GET /api/v1/staff/auth/me ──────────────────────────────────────────────
+  router.get(
+    '/api/v1/staff/auth/me',
+    requireAuth,
+    async (req: Request, res: Response, next: NextFunction): Promise<void> => {
+      try {
+        const principal = (req as AuthenticatedRequest).staff;
+        const user = await findUserById(deps.pool, principal.userId);
+        const staff = await findStaffById(deps.pool, principal.staffId);
+        const venue = await findVenueById(deps.pool, principal.venueId);
+        if (!user || !staff || !venue) {
+          // The token is structurally valid but no longer maps to a live account:
+          // this is a dead session, not a permission problem.
+          res.status(401).json(ERROR_SESSION_EXPIRED);
+          return;
+        }
+        res.setHeader('Cache-Control', 'no-store');
+        res.status(200).json(
+          toMeViewDto({
+            user,
+            staff: { id: staff.id, venueId: staff.venueId },
+            roleKey: staff.roleKey,
+            roleLabel: staff.roleLabel,
+            permissions: principal.permissions,
+            venue,
+            deviceId: principal.deviceId,
+            sessionId: principal.sessionId,
+            authMethod: principal.amr,
+            hasPin: (await findStaffPin(deps.pool, principal.staffId)) !== null,
+          }),
+        );
+      } catch (error) {
+        next(error);
+      }
+    },
+  );
+
+  // ── GET /api/v1/staff/auth/device ──────────────────────────────────────────
+  // Reads only the bp_dev cookie. Never returns the token, device id or staff id.
+  router.get(
+    '/api/v1/staff/auth/device',
+    async (req: Request, res: Response, next: NextFunction): Promise<void> => {
+      try {
+        res.setHeader('Cache-Control', 'no-store');
+        const token = parseCookies(req.headers.cookie).get(deviceSpec.name);
+        if (token === undefined || token === '') {
+          res.status(404).json(DEVICE_NOT_REMEMBERED);
+          return;
+        }
+
+        const lookup = await deps.devices.lookup(token);
+        if (!lookup.ok && lookup.reason === 'not_remembered') {
+          res.status(404).json(DEVICE_NOT_REMEMBERED);
+          return;
+        }
+        if (!lookup.ok) {
+          res.setHeader('Set-Cookie', clearCookieHeader(deviceSpec));
+          res.status(401).json(DEVICE_REVOKED);
+          return;
+        }
+
+        // The PIN screen runs before any login, so no csrf cookie exists yet.
+        // Issue one here so the unlock POST can pass the double-submit check.
+        res.setHeader('Set-Cookie', serializeCookie(csrfSpec, randomToken()));
+        res.status(200).json(toDeviceViewDto(lookup.device, new Date()));
+      } catch (error) {
+        next(error);
+      }
+    },
+  );
+
+  // ── DELETE /api/v1/staff/auth/device ───────────────────────────────────────
+  // "Forget this device": revokes the device and its sessions, then clears the
+  // cookie. Needs no login, so the PIN screen can call it. Always 204, so a repeat
+  // is harmless.
+  router.delete(
+    '/api/v1/staff/auth/device',
+    csrf,
+    async (req: Request, res: Response, next: NextFunction): Promise<void> => {
+      try {
+        res.setHeader('Cache-Control', 'no-store');
+        const token = parseCookies(req.headers.cookie).get(deviceSpec.name);
+        if (token !== undefined && token !== '') {
+          await deps.devices.forget(token);
+        }
+        res.setHeader('Set-Cookie', clearCookieHeader(deviceSpec));
+        res.status(204).end();
+      } catch (error) {
+        next(error);
+      }
+    },
+  );
+
+  // ── GET /api/v1/staff/auth/csrf ────────────────────────────────────────────
+  // Issues the bp_csrf cookie for pages that run before any sign-in, such as the
+  // magic-link request form. Safe method, so no CSRF header is needed.
+  router.get('/api/v1/staff/auth/csrf', (_req: Request, res: Response): void => {
+    res.setHeader('Cache-Control', 'no-store');
+    res.setHeader('Set-Cookie', serializeCookie(csrfSpec, randomToken()));
+    res.status(204).end();
+  });
+
+  // ── POST /api/v1/staff/auth/magic-link ─────────────────────────────────────
+  // Always 202 for a well-formed request, whether or not the email has an account,
+  // so the response reveals nothing about accounts. Only rate limiting differs.
+  router.post(
+    '/api/v1/staff/auth/magic-link',
+    csrf,
+    requestContext(),
+    async (req: Request, res: Response, next: NextFunction): Promise<void> => {
+      try {
+        res.setHeader('Cache-Control', 'no-store');
+        const parsed = magicLinkRequestSchema.safeParse(req.body);
+        if (!parsed.success) {
+          res
+            .status(400)
+            .json({ error: { code: 'VALIDATION_ERROR', message: MAGIC_LINK_VALIDATION_MESSAGE } });
+          return;
+        }
+
+        const context = (req as ContextRequest).context;
+        const outcome = await deps.magicLinks.request({
+          email: parsed.data.email,
+          ipHash: context.ipHash,
+          locale: pickLocale(req.headers['accept-language']),
+          rememberDevice: parsed.data.remember_device === true,
+        });
+        if (outcome === 'rate_limited') {
+          res.status(429).json({
+            error: { code: 'RATE_LIMITED', message: 'Too many requests. Try again later.' },
+          });
+          return;
+        }
+        res.status(202).end();
+      } catch (error) {
+        next(error);
+      }
+    },
+  );
+
+  // ── POST /api/v1/staff/auth/magic-link/verify ──────────────────────────────
+  // POST, not GET, so email link scanners that open URLs do not spend the link.
+  // The token travels in the body, never in the URL, so it is not logged.
+  router.post(
+    '/api/v1/staff/auth/magic-link/verify',
+    csrf,
+    requestContext(),
+    async (req: Request, res: Response, next: NextFunction): Promise<void> => {
+      try {
+        res.setHeader('Cache-Control', 'no-store');
+        const parsed = magicLinkVerifySchema.safeParse(req.body);
+        if (!parsed.success) {
+          res.status(400).json({
+            error: { code: 'VALIDATION_ERROR', message: MAGIC_LINK_VERIFY_VALIDATION_MESSAGE },
+          });
+          return;
+        }
+
+        const context = (req as ContextRequest).context;
+        const existing = parseCookies(req.headers.cookie).get(deviceSpec.name);
+        const signInInput = {
+          ipHash: context.ipHash,
+          userAgent: context.userAgent,
+          existingDeviceToken: existing === undefined || existing === '' ? null : existing,
+        };
+        const body = parsed.data;
+        const result =
+          'token' in body
+            ? await deps.magicLinks.verify(body.token, signInInput)
+            : await deps.magicLinks.verifyCode({
+                ...signInInput,
+                email: body.email,
+                code: body.code,
+              });
+        if (!result.ok) {
+          if (result.reason === 'invalid_link') {
+            res.status(400).json({ error: { code: 'invalid_link', message: 'Link is not valid' } });
+          } else if (result.reason === 'invalid_code') {
+            res.status(400).json({
+              error: { code: 'invalid_code', message: 'Code is not valid' },
+              attempts_left: result.attemptsLeft ?? 0,
+            });
+          } else if (result.reason === 'rate_limited') {
+            res.status(429).json({
+              error: { code: 'RATE_LIMITED', message: 'Too many attempts. Try again later.' },
+            });
+          } else if (result.reason === 'link_expired') {
+            res
+              .status(410)
+              .json({ error: { code: 'link_expired', message: 'Link expired or already used' } });
+          } else {
+            res.status(403).json({
+              error: { code: 'no_panel_access', message: 'No panel access for this account' },
+            });
+          }
+          return;
+        }
+
+        const { signIn } = result;
+        const access = await issueAccessToken({
+          sub: signIn.user.id,
+          sid: signIn.sessionId,
+          stf: signIn.staff.id,
+          vid: signIn.staff.venueId,
+          rol: signIn.staff.roleKey,
+          amr: 'magic_link',
+        });
+        const refresh = await deps.refreshTokens.issue({
+          sessionId: signIn.sessionId,
+          ttlSeconds: deps.refreshTtlSeconds,
+        });
+        setAuthCookies(res, {
+          access,
+          refresh: refresh.token,
+          csrf: randomToken(),
+          device: signIn.deviceToken,
+        });
+        // Same body as a password sign-in, which the staff app already reads.
+        res.status(200).json(
+          toLoginResponseDto(signIn.user, {
+            id: signIn.staff.id,
+            venueId: signIn.staff.venueId,
+            role: signIn.staff.roleKey,
+          }),
+        );
+      } catch (error) {
+        next(error);
+      }
+    },
+  );
+
+  // ── PUT /api/v1/staff/me/pin ───────────────────────────────────────────────
+  // Forgot PIN: the person sets their own new PIN. Needs a full sign-in (password,
+  // Google or magic link), never a PIN session. Clears the staff and device lock.
+  router.put(
+    '/api/v1/staff/me/pin',
+    csrf,
+    requestContext(),
+    requireAuth,
+    async (req: Request, res: Response, next: NextFunction): Promise<void> => {
+      try {
+        res.setHeader('Cache-Control', 'no-store');
+        const principal = (req as AuthenticatedRequest).staff;
+        if (principal.amr === 'pin') {
+          res.status(403).json({
+            error: {
+              code: 'pin_session_not_allowed',
+              message: 'A PIN session cannot set a PIN. Sign in with your password or a link.',
+            },
+          });
+          return;
+        }
+
+        const parsed = selfPinSchema.safeParse(req.body);
+        if (!parsed.success) {
+          res
+            .status(400)
+            .json({ error: { code: 'VALIDATION_ERROR', message: SELF_PIN_VALIDATION_MESSAGE } });
+          return;
+        }
+
+        // Only the device this person remembered is unlocked, never another person's.
+        const context = (req as ContextRequest).context;
+        const token = parseCookies(req.headers.cookie).get(deviceSpec.name);
+        const lookup =
+          token === undefined || token === '' ? null : await deps.devices.lookup(token);
+        const deviceId =
+          lookup?.ok === true && lookup.device.rememberedStaffId === principal.staffId
+            ? lookup.device.deviceId
+            : null;
+
+        const result = await deps.selfPins.setOwnPin({
+          userId: principal.userId,
+          staffId: principal.staffId,
+          pin: parsed.data.new_pin,
+          ipHash: context.ipHash,
+          deviceId,
+        });
+        if (!result.ok && result.reason === 'rate_limited') {
+          res.status(429).json({
+            error: { code: 'RATE_LIMITED', message: 'Too many attempts. Try again later.' },
+          });
+          return;
+        }
+        if (!result.ok) {
+          res.status(422).json({
+            error: {
+              code: 'weak_pin',
+              message: 'PIN does not meet the rules',
+              reasons: result.problems,
+            },
+          });
+          return;
+        }
+        res.status(204).end();
+      } catch (error) {
+        next(error);
+      }
+    },
+  );
+
+  // ── POST /api/v1/staff/auth/pin ────────────────────────────────────────────
+  // Unlocks the person remembered on this device. The device comes from the
+  // bp_dev cookie only, never from a header.
+  router.post(
+    '/api/v1/staff/auth/pin',
+    csrf,
+    requestContext(),
+    async (req: Request, res: Response, next: NextFunction): Promise<void> => {
+      try {
+        res.setHeader('Cache-Control', 'no-store');
+        const parsed = pinRequestSchema.safeParse(req.body);
+        if (!parsed.success) {
+          res
+            .status(400)
+            .json({ error: { code: 'VALIDATION_ERROR', message: PIN_VALIDATION_MESSAGE } });
+          return;
+        }
+
+        const token = parseCookies(req.headers.cookie).get(deviceSpec.name);
+        if (token === undefined || token === '') {
+          res.status(404).json(DEVICE_NOT_REMEMBERED);
+          return;
+        }
+
+        const result = await deps.devices.unlock(token, parsed.data.pin);
+        if (!result.ok) {
+          sendUnlockFailure(res, result);
+          return;
+        }
+
+        const { device } = result;
+        const staff = await findStaffById(deps.pool, device.rememberedStaffId);
+        const user = staff === null ? null : await findUserById(deps.pool, staff.userId);
+        if (staff === null || user === null) {
+          res.setHeader('Set-Cookie', clearCookieHeader(deviceSpec));
+          res.status(401).json(DEVICE_REVOKED);
+          return;
+        }
+
+        const context = (req as ContextRequest).context;
+        const created = await deps.sessions.create({
+          userId: user.id,
+          staffId: staff.id,
+          ipHash: context.ipHash,
+          userAgent: context.userAgent,
+          authMethod: 'pin',
+        });
+        await deps.devices.bindSession(created.sessionId, device.deviceId);
+        await markStaffAccess(deps.pool, staff.id, new Date(), 'panel');
+
+        const access = await issueAccessToken({
+          sub: user.id,
+          sid: created.sessionId,
+          stf: staff.id,
+          vid: staff.venueId,
+          rol: staff.roleKey,
+          dev: device.deviceId,
+          amr: 'pin',
+        });
+        const refresh = await deps.refreshTokens.issue({
+          sessionId: created.sessionId,
+          ttlSeconds: deps.refreshTtlSeconds,
+        });
+
+        setAuthCookies(res, {
+          access,
+          refresh: refresh.token,
+          csrf: randomToken(),
+          device: result.token,
+        });
+        res
+          .status(200)
+          .json(
+            toLoginResponseDto(
+              { id: user.id, email: user.email, displayName: user.displayName },
+              { id: staff.id, venueId: staff.venueId, role: staff.roleKey },
+            ),
+          );
+      } catch (error) {
+        next(error);
+      }
+    },
+  );
+
+  // ── POST /api/v1/staff/auth/refresh ────────────────────────────────────────
+  router.post(
+    '/api/v1/staff/auth/refresh',
+    csrf,
+    requestContext(),
+    async (req: Request, res: Response, next: NextFunction): Promise<void> => {
+      try {
+        const token = parseCookies(req.headers.cookie).get(refreshSpec.name);
+        if (!token) {
+          clearAuthCookies(res);
+          res.status(401).json(ERROR_SESSION_EXPIRED);
+          return;
+        }
+
+        const rotated = await deps.refreshTokens.rotate(token, deps.refreshTtlSeconds);
+        if (!rotated.ok) {
+          clearAuthCookies(res);
+          if (rotated.reason === 'reuse_detected') {
+            await deps.sessions.revoke(rotated.sessionId);
+          }
+          const code = rotated.reason === 'reuse_detected' ? 'refresh_reuse' : 'session_expired';
+          const message =
+            rotated.reason === 'reuse_detected' ? 'Refresh token reused' : 'Session expired';
+          res.status(401).json({ error: { code, message } });
+          return;
+        }
+
+        const staff = await findSessionStaffById(deps.pool, rotated.sessionId);
+        if (!staff) {
+          clearAuthCookies(res);
+          res.status(401).json(ERROR_SESSION_EXPIRED);
+          return;
+        }
+
+        const extendedUntil = await deps.sessions.refresh(rotated.sessionId);
+        if (extendedUntil === null) {
+          clearAuthCookies(res);
+          res.status(401).json(ERROR_SESSION_EXPIRED);
+          return;
+        }
+
+        const access = await issueAccessToken({
+          sub: staff.userId,
+          sid: rotated.sessionId,
+          stf: staff.staffId,
+          vid: staff.venueId,
+          rol: staff.role,
+          amr: staff.amr,
+        });
+        setAuthCookies(res, {
+          access,
+          refresh: rotated.issued.token,
+          csrf: randomToken(),
+        });
+        res.status(204).end();
+      } catch (error) {
+        next(error);
+      }
+    },
+  );
+
+  // ── POST /api/v1/staff/auth/logout ─────────────────────────────────────────
+  // Accepts either a live access cookie or only the refresh cookie, so a client
+  // whose access token expired can still end its session.
+  router.post(
+    '/api/v1/staff/auth/logout',
+    csrf,
+    requestContext(),
+    async (req: Request, res: Response, next: NextFunction): Promise<void> => {
+      try {
+        const refreshToken = parseCookies(req.headers.cookie).get(refreshSpec.name);
+        if (refreshToken !== undefined && refreshToken !== '') {
+          // Look the token up without consuming it: logout must not trip the
+          // reuse detector for the client's next request.
+          const record = await deps.refreshTokens.findByToken(refreshToken);
+          if (record !== null) {
+            await deps.sessions.revoke(record.sessionId);
+            await deps.refreshTokens.revokeFamily(record.familyId);
+          }
+        }
+        clearAuthCookies(res);
+        res.status(204).end();
+      } catch (error) {
+        next(error);
+      }
+    },
+  );
+
+  return router;
+}

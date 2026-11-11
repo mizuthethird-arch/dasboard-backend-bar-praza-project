@@ -16,6 +16,15 @@ services:
       retries: 30
       start_period: 20s
 
+  # Development mail catcher. It accepts every message over SMTP and shows it in
+  # a web UI, and never delivers anything. Production uses a real provider.
+  # The UI is published to the host only; SMTP stays on the compose network.
+  mailpit:
+    image: axllent/mailpit:v1.33.1@sha256:aef2aacc11f075ec0fb6874275ee4a421e688e11a96ebb296134d1735c7761ce
+    restart: unless-stopped
+    ports:
+      - '127.0.0.1:8025:8025'
+
   api:
     build:
       context: .
@@ -26,6 +35,8 @@ services:
       NODE_ENV: development
       DB_HOST: db
       DB_PORT: 3306
+      MAIL_SMTP_HOST: mailpit
+      MAIL_SMTP_PORT: 1025
     ports:
       - '127.0.0.1:3000:3000'
     volumes:
@@ -34,6 +45,8 @@ services:
     depends_on:
       db:
         condition: service_healthy
+      mailpit:
+        condition: service_started
 
   # Ephemeral MySQL for the test suite. Lives only under the `test` profile,
   # runs on tmpfs (fresh schema on every start) and is never published to the host.
@@ -69,7 +82,7 @@ services:
       DB_NAME: ${TEST_DB_NAME:?set TEST_DB_NAME in .env}
       DB_USER: ${TEST_DB_USER:?set TEST_DB_USER in .env}
       DB_PASSWORD: ${TEST_DB_PASSWORD:?set TEST_DB_PASSWORD in .env}
-    command: ['pnpm', 'vitest', 'run', '--coverage']
+    command: ['pnpm', 'test:ci']
     volumes:
       - .:/app
       - api-node-modules:/app/node_modules

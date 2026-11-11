@@ -9,7 +9,7 @@
   "packageManager": "pnpm@12.16.1",
   "scripts": {
     "dev": "tsx watch src/main.ts",
-    "build": "tsc -p tsconfig.build.json",
+    "build": "tsc -p tsconfig.build.json && node scripts/copy-migrations.mjs",
     "start": "node dist/main.js",
     "typecheck": "tsc --noEmit -p tsconfig.json",
     "lint": "eslint .",
@@ -17,7 +17,9 @@
     "format:check": "prettier --check .",
     "test": "vitest run",
     "test:coverage": "vitest run --coverage",
-    "test:e2e": "vitest run --project e2e",
+    "test:ci": "vitest run --coverage --reporter=default --reporter=json --outputFile.json=coverage/test-report.json && tsx scripts/check-suites.ts",
+    "test:db": "docker compose --profile test run --rm --build test pnpm test:ci",
+    "test:e2e": "vitest run test/integration",
     "audit": "pnpm audit --audit-level high"
   },
   "dependencies": {
@@ -27,9 +29,12 @@
     "express": "5.3.0",
     "express-rate-limit": "8.7.3",
     "helmet": "8.3.0",
+    "jose": "^6.2.15",
     "mysql2": "3.24.6",
+    "nodemailer": "^10.3.1",
     "pino": "10.4.0",
     "pino-http": "11.0.0",
+    "ws": "8.21.3",
     "zod": "4.6.7"
   },
   "devDependencies": {
@@ -37,7 +42,9 @@
     "@types/cors": "2.8.19",
     "@types/express": "5.0.6",
     "@types/node": "22.20.5",
+    "@types/nodemailer": "^8.0.2",
     "@types/supertest": "6.0.3",
+    "@types/ws": "8.5.13",
     "@vitest/coverage-v8": "5.1.0",
     "drizzle-kit": "0.31.10",
     "eslint": "10.14.0",
