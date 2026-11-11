@@ -1,0 +1,142 @@
+openapi: 3.1.0
+info:
+  title: Bar Praza Orders and Reports API
+  version: 1.0.0
+  description: |
+    The order list and the today report for the dashboard. Staff sessions use the bp_s_at
+    cookie. Times are ISO 8601 with the instant in UTC. Business dates are Madrid dates.
+    Demo orders appear in the list, flagged, and are left out of the report. Errors use
+    { error: { code, message } }.
+servers:
+  - url: /api/v1
+paths:
+  /orders:
+    get:
+      summary: Search the orders of the venue
+      description: |
+        Newest first. Requires orders.view. The period is a business-date range: today
+        (default), yesterday, or last_7_days (the last seven business days, today included).
+        q matches the order number or the customer name, case-insensitively; % and _ are
+        matched literally.
+      operationId: ordersList
+      tags: [orders]
+      security:
+        - staffAccessCookie: []
+      parameters:
+        - {
+            name: period,
+            in: query,
+            schema: { type: string, enum: [today, yesterday, last_7_days], default: today },
+          }
+        - {
+            name: channel,
+            in: query,
+            schema: { type: string, enum: [app, bar, table, phone, qr, whatsapp, aggregator] },
+          }
+        - {
+            name: status,
+            in: query,
+            schema:
+              { type: string, enum: [new, preparing, ready, collected, open, paid, cancelled] },
+          }
+        - { name: q, in: query, schema: { type: string, maxLength: 60 } }
+        - {
+            name: limit,
+            in: query,
+            schema: { type: integer, minimum: 1, maximum: 100, default: 50 },
+          }
+      responses:
+        '200':
+          description: The matching orders.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OrderList'
+        '400':
+          description: An unknown period, channel or status, a limit out of range, or a search over 60 characters.
+        '401':
+          description: No valid staff session.
+        '403':
+          description: No orders.view.
+  /reports/today:
+    get:
+      summary: Today's counts and sales for the venue
+      description: |
+        Requires reports.view. The business day is the Madrid date today. Demo orders are left
+        out entirely. Cancelled orders count in orders.total and orders.cancelled but not in
+        revenue or the average ticket. average_ticket_cents is null when nothing has been billed.
+      operationId: reportsToday
+      tags: [reports]
+      security:
+        - staffAccessCookie: []
+      responses:
+        '200':
+          description: The report.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TodayReport'
+        '401':
+          description: No valid staff session.
+        '403':
+          description: No reports.view.
+components:
+  schemas:
+    OrderList:
+      type: object
+      required: [data]
+      properties:
+        data:
+          type: array
+          items:
+            $ref: '#/components/schemas/OrderListItem'
+    OrderListItem:
+      type: object
+      required:
+        [
+          id,
+          number,
+          business_date,
+          channel,
+          status,
+          customer_name,
+          total_cents,
+          payment_mode,
+          is_asap,
+          is_demo,
+          pickup_at,
+          placed_at,
+          cancelled_at,
+        ]
+      properties:
+        id: { type: string, format: uuid }
+        number: { type: string, examples: ['#44', 'B-12'] }
+        business_date: { type: string, format: date }
+        channel: { type: string }
+        status: { type: string }
+        customer_name: { type: [string, 'null'] }
+        total_cents: { type: integer }
+        payment_mode: { type: string, examples: [at_pickup, online] }
+        is_asap: { type: boolean }
+        is_demo: { type: boolean }
+        pickup_at: { type: [string, 'null'], format: date-time }
+        placed_at: { type: string, format: date-time }
+        cancelled_at: { type: [string, 'null'], format: date-time }
+    TodayReport:
+      type: object
+      required: [business_date, orders, revenue_cents, app_sales_cents, average_ticket_cents]
+      properties:
+        business_date: { type: string, format: date }
+        orders:
+          type: object
+          required: [total, new, in_progress, ready, collected, cancelled]
+          properties:
+            total: { type: integer }
+            new: { type: integer }
+            in_progress: { type: integer, description: Orders in status preparing. }
+            ready: { type: integer }
+            collected: { type: integer }
+            cancelled: { type: integer }
+        revenue_cents: { type: integer }
+        app_sales_cents: { type: integer, description: Revenue from the app channel. }
+        average_ticket_cents: { type: [integer, 'null'] }
