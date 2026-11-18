@@ -230,7 +230,7 @@ describe('POST /api/v1/staff/auth/magic-link (request)', () => {
     expect((await requestLink(CUSTOMER)).status).toBe(202);
     const again = await requestLink(CUSTOMER);
     expect(again.status).toBe(429);
-    expect(errorCode(again.body)).toBe('RATE_LIMITED');
+    expect(errorCode(again.body)).toBe('rate_limited');
   });
 
   it('allows a new request for the same email once 30 seconds have passed', async () => {

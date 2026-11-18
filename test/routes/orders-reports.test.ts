@@ -83,7 +83,7 @@ describe('GET /api/v1/orders', () => {
     ]) {
       const res = await request(app).get(`/api/v1/orders?${query}`);
       expect(res.status).toBe(400);
-      expect(res.body).toHaveProperty('error.code', 'VALIDATION_ERROR');
+      expect(res.body).toHaveProperty('error.code', 'validation_error');
     }
     expect(list).not.toHaveBeenCalled();
   });

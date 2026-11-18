@@ -217,7 +217,7 @@ describe('POST /api/v1/staff/auth/password/forgot', () => {
     }
     const limited = await forgot(OWNER);
     expect(limited.status).toBe(429);
-    expect(errorCode(limited.body)).toBe('RATE_LIMITED');
+    expect(errorCode(limited.body)).toBe('rate_limited');
   });
 
   it('invalidates the earlier reset when a newer one is requested', async () => {

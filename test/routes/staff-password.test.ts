@@ -50,13 +50,13 @@ describe('POST forgot, scripted outcomes', () => {
     forgot.mockResolvedValueOnce('rate_limited');
     const res = await post(FORGOT, { email: 'owner@example.com' });
     expect(res.status).toBe(429);
-    expect(res.body).toHaveProperty('error.code', 'RATE_LIMITED');
+    expect(res.body).toHaveProperty('error.code', 'rate_limited');
   });
 
   it('answers 400 for a malformed email without calling the service', async () => {
     const res = await post(FORGOT, { email: 'not-an-email' });
     expect(res.status).toBe(400);
-    expect(res.body).toHaveProperty('error.code', 'VALIDATION_ERROR');
+    expect(res.body).toHaveProperty('error.code', 'validation_error');
     expect(forgot).not.toHaveBeenCalled();
   });
 
@@ -84,7 +84,7 @@ describe('POST reset, scripted outcomes', () => {
     ['invalid_link', 400, 'invalid_link'],
     ['link_expired', 410, 'link_expired'],
     ['no_panel_access', 403, 'no_panel_access'],
-    ['rate_limited', 429, 'RATE_LIMITED'],
+    ['rate_limited', 429, 'rate_limited'],
   ])('maps %s to %i', async (reason, status, code) => {
     reset.mockResolvedValueOnce({ ok: false, reason });
     const res = await post(RESET, BODY);
@@ -108,7 +108,7 @@ describe('POST reset, scripted outcomes', () => {
   it('answers 400 for a body without a new password, without calling the service', async () => {
     const res = await post(RESET, { token: 'a'.repeat(43) });
     expect(res.status).toBe(400);
-    expect(res.body).toHaveProperty('error.code', 'VALIDATION_ERROR');
+    expect(res.body).toHaveProperty('error.code', 'validation_error');
     expect(reset).not.toHaveBeenCalled();
   });
 

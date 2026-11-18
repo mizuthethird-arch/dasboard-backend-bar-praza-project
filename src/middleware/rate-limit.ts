@@ -14,7 +14,7 @@ export function createLoginLimiter(): ReturnType<typeof rateLimit> {
     legacyHeaders: false,
     skipSuccessfulRequests: true,
     message: {
-      error: { code: 'RATE_LIMITED', message: 'Too many login attempts. Try again in a minute.' },
+      error: { code: 'rate_limited', message: 'Too many login attempts. Try again in a minute.' },
     },
   });
 }
