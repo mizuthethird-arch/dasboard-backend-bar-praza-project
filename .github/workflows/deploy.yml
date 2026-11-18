@@ -1,0 +1,131 @@
+name: deploy
+
+# dev: build the image, deploy it to staging, migrate, smoke-test.
+# v* tag on main: deploy the same image to production (the production environment needs
+# required reviewers, set in GitHub). Manual run: redeploy an earlier image tag (rollback).
+#
+# Needs repository secrets and variables, set in the GitHub environments staging and production:
+#   DEPLOY_HOST, DEPLOY_USER, DEPLOY_SSH_KEY   the VPS and a deploy key for it (environment secrets)
+#   APP_URL                                    the public base URL to smoke-test (environment variable)
+
+on:
+  push:
+    branches: [dev]
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: Environment to deploy to
+        type: choice
+        options: [staging, production]
+        required: true
+      image_tag:
+        description: Commit SHA of an image already in GHCR (rollback)
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deploy-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    if: github.event_name == 'push'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      image: ${{ steps.image.outputs.image }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Name the image
+        id: image
+        run: echo "image=ghcr.io/${GITHUB_REPOSITORY,,}:${GITHUB_SHA}" >> "$GITHUB_OUTPUT"
+
+      - name: Set up Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build and push the runtime image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          target: runtime
+          push: true
+          tags: ${{ steps.image.outputs.image }}
+
+      - name: Check the image holds no .env file
+        run: docker run --rm --entrypoint sh "${{ steps.image.outputs.image }}" -c 'test ! -e /app/.env'
+
+  deploy-staging:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/dev'
+    needs: build
+    runs-on: ubuntu-24.04
+    environment: staging
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Deploy, migrate and smoke-test
+        uses: ./.github/actions/deploy
+        with:
+          image: ${{ needs.build.outputs.image }}
+          app-url: ${{ vars.APP_URL }}
+          deploy-host: ${{ secrets.DEPLOY_HOST }}
+          deploy-user: ${{ secrets.DEPLOY_USER }}
+          deploy-ssh-key: ${{ secrets.DEPLOY_SSH_KEY }}
+
+  deploy-production:
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-24.04
+    environment: production
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Deploy, migrate and smoke-test
+        uses: ./.github/actions/deploy
+        with:
+          image: ${{ needs.build.outputs.image }}
+          app-url: ${{ vars.APP_URL }}
+          deploy-host: ${{ secrets.DEPLOY_HOST }}
+          deploy-user: ${{ secrets.DEPLOY_USER }}
+          deploy-ssh-key: ${{ secrets.DEPLOY_SSH_KEY }}
+
+  rollback:
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    environment: ${{ inputs.environment }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Redeploy the earlier image
+        uses: ./.github/actions/deploy
+        with:
+          image: ghcr.io/${{ github.repository }}:${{ inputs.image_tag }}
+          app-url: ${{ vars.APP_URL }}
+          deploy-host: ${{ secrets.DEPLOY_HOST }}
+          deploy-user: ${{ secrets.DEPLOY_USER }}
+          deploy-ssh-key: ${{ secrets.DEPLOY_SSH_KEY }}
