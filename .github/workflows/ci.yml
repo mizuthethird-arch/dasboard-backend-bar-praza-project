@@ -42,7 +42,6 @@ jobs:
       DB_NAME: dashboard_test
       DB_USER: dashboard_test
       DB_PASSWORD: ci-test-password
-      JWT_SECRET: ci-test-jwt-secret-min-32-characters-long
       MAGIC_LINK_CODE_PEPPER: ci-test-magic-link-pepper-min-32-chars
       CI: true
 
