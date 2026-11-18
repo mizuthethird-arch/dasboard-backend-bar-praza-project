@@ -121,7 +121,7 @@ paths:
         '400':
           description: >-
             Unknown or malformed token (code invalid_link). Wrong code (code invalid_code),
-            with attempts_left at the top level. Malformed body (VALIDATION_ERROR).
+            with attempts_left inside the error object. Malformed body (validation_error).
         '403':
           $ref: '#/components/responses/NoPanelAccess'
         '410':

@@ -62,7 +62,7 @@ describe('POST /api/v1/staff/auth/refresh per IP', () => {
     }
     const limited = await csrfPost(app, REFRESH);
     expect(limited.status).toBe(429);
-    expect(errorCode(limited.body)).toBe('RATE_LIMITED');
+    expect(errorCode(limited.body)).toBe('rate_limited');
     expect(limited.headers['retry-after']).toBe(FIFTEEN_MINUTES);
   });
 });
@@ -82,7 +82,7 @@ describe('POST /api/v1/staff/auth/pin per IP', () => {
       `bp_csrf=${CSRF}; ${DEVICE_COOKIE}=unknown-device-last`,
     );
     expect(limited.status).toBe(429);
-    expect(errorCode(limited.body)).toBe('RATE_LIMITED');
+    expect(errorCode(limited.body)).toBe('rate_limited');
     expect(limited.headers['retry-after']).toBe(FIFTEEN_MINUTES);
   });
 });
