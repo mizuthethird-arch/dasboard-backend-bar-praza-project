@@ -52,7 +52,7 @@ export function cookieSpec(
         throw new Error('staff_refresh cookie requires maxAgeSeconds');
       }
       spec = {
-        name: `${prefix}bp_s_rt`,
+        name: 'bp_s_rt',
         path: STAFF_REFRESH_PATH,
         maxAgeSeconds: opts.maxAgeSeconds,
         httpOnly: true,
@@ -72,7 +72,7 @@ export function cookieSpec(
       break;
   }
 
-  if (prefix === '__Host-') {
+  if (prefix === '__Host-' && spec.name.startsWith(prefix)) {
     if (!spec.secure) {
       throw new Error('__Host- cookies must be Secure');
     }
