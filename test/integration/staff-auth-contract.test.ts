@@ -4,7 +4,6 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { Writable } from 'node:stream';
 import { Ajv2020 } from 'ajv/dist/2020.js';
-import addFormats from 'ajv-formats';
 import { parse } from 'yaml';
 import type { RowDataPacket } from 'mysql2';
 import { createApp } from '../../src/app.js';
@@ -48,7 +47,7 @@ const spec = parse(
   readFileSync(join(import.meta.dirname, '..', 'contract', 'identity.yaml'), 'utf8'),
 ) as Spec;
 const ajv = new Ajv2020({ strict: false, allErrors: true });
-addFormats(ajv);
+for (const format of ['uuid', 'email', 'date-time']) ajv.addFormat(format, true);
 ajv.addSchema({ ...spec, $id: 'https://contracts.test/identity' });
 
 let pool: DbPool;
@@ -113,17 +112,20 @@ function expectMatchesSpec(
   res: { status: number; body: unknown; text: string },
 ): void {
   const documented = spec.paths[path]?.[method]?.responses[String(res.status)];
-  expect(documented, `${method} ${path} does not document ${res.status}`).toBeDefined();
+  expect(documented, `${method} ${path} does not document ${String(res.status)}`).toBeDefined();
   if (res.status === 200) return;
   const ref = documented?.$ref;
   const location =
-    ref === undefined ? `#/paths/${pointer(path)}/${method}/responses/${res.status}` : ref;
-  const definition = ref === undefined ? documented : spec.components.responses[ref.split('/').pop() ?? ''];
+    ref === undefined ? `#/paths/${pointer(path)}/${method}/responses/${String(res.status)}` : ref;
+  const definition =
+    ref === undefined ? documented : spec.components.responses[ref.split('/').pop() ?? ''];
   if (definition?.content === undefined) {
     expect(res.text).toBe('');
     return;
   }
-  const validate = ajv.compile({ $ref: `https://contracts.test/identity${location}/content/application~1json/schema` });
+  const validate = ajv.compile({
+    $ref: `https://contracts.test/identity${location}/content/application~1json/schema`,
+  });
   expect(validate(res.body), JSON.stringify(validate.errors)).toBe(true);
 }
 
