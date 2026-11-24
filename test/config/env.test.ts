@@ -366,7 +366,9 @@ describe('T037 VALKEY_URL', () => {
   });
 
   it('reads a redis URL', () => {
-    expect(parseEnv({ ...validSource, VALKEY_URL: 'redis://valkey:6379' }).VALKEY_URL).toBe('redis://valkey:6379');
+    expect(parseEnv({ ...validSource, VALKEY_URL: 'redis://valkey:6379' }).VALKEY_URL).toBe(
+      'redis://valkey:6379',
+    );
   });
 
   it('rejects a value that is not a URL', () => {

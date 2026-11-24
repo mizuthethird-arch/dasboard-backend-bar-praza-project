@@ -23,10 +23,17 @@ function pair(pick: (limits: AuthLimits) => RequestHandler): [Express, Express] 
 }
 
 function post(app: Express, ip: string, body: object = {}, status = 202): request.Test {
-  return request(app).post(`/r?s=${String(status)}`).set('X-Forwarded-For', ip).send(body);
+  return request(app)
+    .post(`/r?s=${String(status)}`)
+    .set('X-Forwarded-For', ip)
+    .send(body);
 }
 
-async function spend(apps: [Express, Express], times: number, send: (app: Express, i: number) => request.Test) {
+async function spend(
+  apps: [Express, Express],
+  times: number,
+  send: (app: Express, i: number) => request.Test,
+): Promise<void> {
   for (let i = 0; i < times; i += 1) {
     expect((await send(apps[i % 2] as Express, i)).status).not.toBe(429);
   }
@@ -85,7 +92,7 @@ describe('T037 auth limits shared by two instances', () => {
 
   it('pin: 5 failures per device token, whatever the IP', async () => {
     const apps = pair((l) => l.pin);
-    const device = (app: Express, ip: string, status: number) =>
+    const device = (app: Express, ip: string, status: number): request.Test =>
       post(app, ip, {}, status).set('Cookie', `${DEVICE_COOKIE}=tablet-1`);
     await spend(apps, 10, (app, i) => device(app, `10.5.0.${String(i)}`, 200));
     await spend(apps, 5, (app, i) => device(app, `10.5.1.${String(i)}`, 401));
@@ -94,8 +101,12 @@ describe('T037 auth limits shared by two instances', () => {
 
   it('pin: 20 failures per IP across devices', async () => {
     const apps = pair((l) => l.pin);
-    await spend(apps, 20, (app, i) => post(app, '10.5.9.9', {}, 401).set('Cookie', `${DEVICE_COOKIE}=d-${String(i)}`));
-    expect((await post(apps[1], '10.5.9.9', {}, 401).set('Cookie', `${DEVICE_COOKIE}=d-new`)).status).toBe(429);
+    await spend(apps, 20, (app, i) =>
+      post(app, '10.5.9.9', {}, 401).set('Cookie', `${DEVICE_COOKIE}=d-${String(i)}`),
+    );
+    expect(
+      (await post(apps[1], '10.5.9.9', {}, 401).set('Cookie', `${DEVICE_COOKIE}=d-new`)).status,
+    ).toBe(429);
   });
 
   it('refresh: 60 per IP in 15 minutes', async () => {

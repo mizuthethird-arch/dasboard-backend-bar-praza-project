@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { Writable } from 'node:stream';
 import request from 'supertest';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -27,20 +28,47 @@ beforeAll(async () => {
   pool = createPool(env);
   await runMigrations(pool);
   await seedLoginFixtures(pool);
+  const subjects = [KNOWN, UNKNOWN].map((email) =>
+    createHash('sha256').update(email).digest('hex'),
+  );
+  await pool.query('DELETE FROM identity_auth_attempts WHERE subject_key IN (?)', [subjects]);
 });
 
 afterAll(async () => {
+  await pool.query(
+    `DELETE FROM identity_magic_link_codes WHERE magic_link_id IN
+    (SELECT id FROM identity_magic_links WHERE user_id IN (SELECT id FROM identity_users WHERE email LIKE '%@example.com'))`,
+  );
+  await pool.query(
+    `DELETE FROM identity_magic_links WHERE user_id IN (SELECT id FROM identity_users WHERE email LIKE '%@example.com')`,
+  );
+  await pool.query(
+    `DELETE FROM identity_password_resets WHERE user_id IN (SELECT id FROM identity_users WHERE email LIKE '%@example.com')`,
+  );
   await clearLoginFixtures(pool);
   await pool.end();
 });
 
-function twoInstances() {
+type App = ReturnType<typeof createApp>;
+
+function twoInstances(): readonly [App, App] {
   const rateLimitStore = createMemoryStore();
-  const options = { env: { ...env, CORS_ORIGINS: [ORIGIN] }, logger, pool, rateLimitStore, mailer: { send: () => Promise.resolve() } };
+  const options = {
+    env: { ...env, CORS_ORIGINS: [ORIGIN] },
+    logger,
+    pool,
+    rateLimitStore,
+    mailer: { send: () => Promise.resolve() },
+  };
   return [createApp(options), createApp(options)] as const;
 }
 
-function csrfPost(app: ReturnType<typeof createApp>, path: string, ip: string, body: object): request.Test {
+function csrfPost(
+  app: ReturnType<typeof createApp>,
+  path: string,
+  ip: string,
+  body: object,
+): request.Test {
   return request(app)
     .post(path)
     .set('Origin', ORIGIN)
@@ -50,7 +78,11 @@ function csrfPost(app: ReturnType<typeof createApp>, path: string, ip: string, b
     .send(body);
 }
 
-async function answers(path: string, email: string, ipBase: string) {
+async function answers(
+  path: string,
+  email: string,
+  ipBase: string,
+): Promise<Array<{ status: number; body: unknown }>> {
   const [a, b] = twoInstances();
   const out: Array<{ status: number; body: unknown }> = [];
   for (let i = 0; i < 5; i += 1) {
@@ -83,42 +115,56 @@ describe('T037 limits on the real routes shared by two instances', () => {
       });
       expect(res.status).not.toBe(429);
     }
-    const res = await csrfPost(b, '/api/v1/staff/auth/login', '10.30.0.1', { email: KNOWN, password: 'wrong' });
+    const res = await csrfPost(b, '/api/v1/staff/auth/login', '10.30.0.1', {
+      email: KNOWN,
+      password: 'wrong',
+    });
     expect(res.status).toBe(429);
-    expect(res.body.error.code).toBe('rate_limited');
+    expect((res.body as { error: { code: string } }).error.code).toBe('rate_limited');
     expect(res.headers['retry-after']).toBe('60');
   });
 
   it('rejects the 21st magic-link verify from one IP', async () => {
     const [a, b] = twoInstances();
     for (let i = 0; i < 20; i += 1) {
-      await csrfPost(i % 2 === 0 ? a : b, '/api/v1/staff/auth/magic-link/verify', '10.31.0.1', { token: 'x' });
+      await csrfPost(i % 2 === 0 ? a : b, '/api/v1/staff/auth/magic-link/verify', '10.31.0.1', {
+        token: 'x',
+      });
     }
-    expect((await csrfPost(a, '/api/v1/staff/auth/magic-link/verify', '10.31.0.1', { token: 'x' })).status).toBe(429);
+    expect(
+      (await csrfPost(a, '/api/v1/staff/auth/magic-link/verify', '10.31.0.1', { token: 'x' }))
+        .status,
+    ).toBe(429);
   });
 
   it('rejects the 21st password reset from one IP', async () => {
     const [a, b] = twoInstances();
     for (let i = 0; i < 20; i += 1) {
-      await csrfPost(i % 2 === 0 ? a : b, '/api/v1/staff/auth/password/reset', '10.32.0.1', { token: 'x' });
+      await csrfPost(i % 2 === 0 ? a : b, '/api/v1/staff/auth/password/reset', '10.32.0.1', {
+        token: 'x',
+      });
     }
-    expect((await csrfPost(b, '/api/v1/staff/auth/password/reset', '10.32.0.1', { token: 'x' })).status).toBe(429);
+    expect(
+      (await csrfPost(b, '/api/v1/staff/auth/password/reset', '10.32.0.1', { token: 'x' })).status,
+    ).toBe(429);
   });
 
   it('rejects the 6th failed PIN from one device', async () => {
     const [a, b] = twoInstances();
-    const pin = (app: ReturnType<typeof createApp>, ip: string) =>
+    const pin = (app: App, ip: string): request.Test =>
       csrfPost(app, '/api/v1/staff/auth/pin', ip, { pin: '0000' }).set(
         'Cookie',
         `bp_csrf=${CSRF}; __Secure-bp_dev=unknown-device`,
       );
-    for (let i = 0; i < 5; i += 1) expect((await pin(i % 2 === 0 ? a : b, `10.33.0.${String(i)}`)).status).not.toBe(429);
+    for (let i = 0; i < 5; i += 1)
+      expect((await pin(i % 2 === 0 ? a : b, `10.33.0.${String(i)}`)).status).not.toBe(429);
     expect((await pin(a, '10.33.1.1')).status).toBe(429);
   });
 
   it('rejects the 61st refresh from one IP', async () => {
     const [a, b] = twoInstances();
-    for (let i = 0; i < 60; i += 1) await csrfPost(i % 2 === 0 ? a : b, '/api/v1/staff/auth/refresh', '10.34.0.1', {});
+    for (let i = 0; i < 60; i += 1)
+      await csrfPost(i % 2 === 0 ? a : b, '/api/v1/staff/auth/refresh', '10.34.0.1', {});
     expect((await csrfPost(b, '/api/v1/staff/auth/refresh', '10.34.0.1', {})).status).toBe(429);
   });
 });
