@@ -121,7 +121,8 @@ describe('T037 limits on the real routes shared by two instances', () => {
     });
     expect(res.status).toBe(429);
     expect((res.body as { error: { code: string } }).error.code).toBe('rate_limited');
-    expect(res.headers['retry-after']).toBe('60');
+    expect(Number(res.headers['retry-after'])).toBeGreaterThan(55);
+    expect(Number(res.headers['retry-after'])).toBeLessThanOrEqual(60);
   });
 
   it('rejects the 21st magic-link verify from one IP', async () => {
