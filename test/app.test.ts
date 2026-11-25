@@ -171,9 +171,9 @@ describe('CORS and request IDs', () => {
 
 describe('CSRF origins', () => {
   const TOKEN = 'csrf-origin-test-value';
-  const refreshFrom = (app: ReturnType<typeof createApp>, origin: string): request.Test =>
+  const pauseFrom = (app: ReturnType<typeof createApp>, origin: string): request.Test =>
     request(app)
-      .post('/api/v1/staff/auth/refresh')
+      .post('/api/v1/venue/pause')
       .set('Origin', origin)
       .set('X-CSRF-Token', TOKEN)
       .set('Cookie', `bp_csrf=${TOKEN}`);
@@ -184,8 +184,8 @@ describe('CSRF origins', () => {
       logger,
       pool,
     });
-    expect((await refreshFrom(app, 'https://panel.example')).status).not.toBe(403);
-    const blocked = await refreshFrom(app, 'https://evil.example');
+    expect((await pauseFrom(app, 'https://panel.example')).status).not.toBe(403);
+    const blocked = await pauseFrom(app, 'https://evil.example');
     expect(blocked.status).toBe(403);
     expect(errorCode(blocked.body)).toBe('csrf');
   });
@@ -196,8 +196,8 @@ describe('CSRF origins', () => {
       logger,
       pool,
     });
-    expect((await refreshFrom(app, 'https://cors.example')).status).not.toBe(403);
-    expect((await refreshFrom(app, 'https://evil.example')).status).toBe(403);
+    expect((await pauseFrom(app, 'https://cors.example')).status).not.toBe(403);
+    expect((await pauseFrom(app, 'https://evil.example')).status).toBe(403);
   });
 });
 

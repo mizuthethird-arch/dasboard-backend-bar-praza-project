@@ -9,16 +9,6 @@ import type { AppLogger } from './logger.js';
 import type { DbPool } from './db/pool.js';
 import { pingDb } from './db/pool.js';
 import { errorHandler, notFoundHandler } from './middleware/error-handler.js';
-import { createStaffAuthRouter } from './routes/staff-auth.js';
-import { createSessionService } from './auth/session.service.js';
-import { createRefreshTokenService } from './auth/refresh-token.service.js';
-import { createDeviceTokenService } from './auth/device-token.service.js';
-import { createPinService } from './auth/pin.service.js';
-import { createMagicLinkService } from './auth/magic-link.service.js';
-import { createPasswordResetService } from './auth/password-reset.service.js';
-import { createSelfPinService } from './auth/self-pin.service.js';
-import { createStaffPasswordRouter } from './routes/staff-password.js';
-import { createMailerFromEnv, type Mailer } from './mail/mailer.js';
 import { createPermissionCache } from './auth/permissions.js';
 import { createAuditLogger } from './audit/audit-logger.js';
 import { importSigningKey } from './auth/signing-keys.js';
@@ -33,24 +23,13 @@ import { createOrdersService } from './orders/orders.service.js';
 import { createOrdersRouter } from './routes/orders.js';
 import { createTodayReport } from './reports/today-report.service.js';
 import { createReportsRouter } from './routes/reports.js';
-import { Redis } from 'ioredis';
-import { createAuthLimits } from './middleware/auth-limits.js';
-import {
-  createMemoryStore,
-  createValkeyStore,
-  type RateLimitStore,
-} from './middleware/rate-limit.js';
 
 export interface AppDeps {
   env: Env;
   logger: AppLogger;
   pool: DbPool;
-  /** Defaults to the SMTP mailer built from env. Tests inject a capture. */
-  mailer?: Mailer;
   /** Heartbeat interval of the console stream. Defaults to 25 seconds. */
   consoleHeartbeatMs?: number;
-  /** Defaults to Valkey at VALKEY_URL, or memory for a single instance. Tests share one between apps. */
-  rateLimitStore?: RateLimitStore;
 }
 
 interface SerializedRequestInput {
@@ -69,19 +48,7 @@ function isSafeRequestId(value: unknown): value is string {
   return typeof value === 'string' && HEX_UUID.test(value);
 }
 
-function defaultRateLimitStore(env: Env): RateLimitStore {
-  if (env.VALKEY_URL === undefined) return createMemoryStore();
-  return createValkeyStore(new Redis(env.VALKEY_URL));
-}
-
-export function createApp({
-  env,
-  logger,
-  pool,
-  mailer,
-  consoleHeartbeatMs,
-  rateLimitStore,
-}: AppDeps): Express {
+export function createApp({ env, logger, pool, consoleHeartbeatMs }: AppDeps): Express {
   const app = express();
 
   app.disable('x-powered-by');
@@ -142,23 +109,7 @@ export function createApp({
       );
   });
 
-  const cookieOptions = { prefix: env.COOKIE_NAME_PREFIX, secure: env.COOKIE_SECURE };
-  const limits = createAuthLimits(
-    rateLimitStore ?? defaultRateLimitStore(env),
-    cookieSpec('device', cookieOptions).name,
-  );
   const permissionCache = createPermissionCache({ pool });
-  const sessions = createSessionService({
-    pool,
-    sessionTtlSeconds: env.STAFF_REFRESH_TTL_SECONDS,
-  });
-  const devices = createDeviceTokenService({
-    pool,
-    pins: createPinService({ pool }),
-    sessionCapMs: env.STAFF_REMEMBERED_REFRESH_TTL_SECONDS * 1000,
-  });
-
-  const staffMailer = mailer ?? createMailerFromEnv(env);
   const eventHub = createEventHub({
     onError: (error) => {
       logger.warn({ err: error }, 'console listener failed');
@@ -178,7 +129,8 @@ export function createApp({
         audience: env.JWT_AUDIENCE_STAFF,
         clockSkewSeconds: env.JWT_CLOCK_SKEW_SECONDS,
       }),
-    isSessionAndStaffActive: (sid, stf) => sessions.isActive(sid, stf),
+    // Sessions live in bp-identity since T041: a valid, unexpired token is enough here.
+    isSessionAndStaffActive: () => Promise.resolve(true),
     permissionsForRole: (roleKey) => permissionCache.get(roleKey),
   };
   app.set(
@@ -191,53 +143,6 @@ export function createApp({
     }),
   );
   const staffAudit = createAuditLogger(logger);
-
-  const selfPins = createSelfPinService({ pool, audit: staffAudit });
-
-  app.use(
-    createStaffAuthRouter({
-      limits,
-      selfPins,
-      pool,
-      sessions,
-      refreshTokens: createRefreshTokenService({ pool }),
-      devices,
-      magicLinks: createMagicLinkService({
-        pool,
-        mailer: staffMailer,
-        codePepper: env.MAGIC_LINK_CODE_PEPPER,
-        sessions,
-        devices,
-      }),
-      audit: staffAudit,
-      cookies: { prefix: env.COOKIE_NAME_PREFIX, secure: env.COOKIE_SECURE },
-      signing: {
-        keys: env.signingKeys.map(importSigningKey),
-        activeKid: env.JWT_ACTIVE_KID,
-        issuer: env.JWT_ISSUER,
-        audience: env.JWT_AUDIENCE_STAFF,
-        clockSkewSeconds: env.JWT_CLOCK_SKEW_SECONDS,
-      },
-      accessTtlSeconds: env.STAFF_ACCESS_TTL_SECONDS,
-      refreshTtlSeconds: env.STAFF_REFRESH_TTL_SECONDS,
-      csrfAllowedOrigins: csrfOrigins,
-      permissionsForRole: (roleKey: string) => permissionCache.get(roleKey),
-    }),
-  );
-
-  app.use(
-    createStaffPasswordRouter({
-      limits,
-      service: createPasswordResetService({
-        pool,
-        mailer: staffMailer,
-        panelUrl: env.PANEL_URL,
-        audit: staffAudit,
-      }),
-      csrfAllowedOrigins: csrfOrigins,
-      cookiePrefix: env.COOKIE_NAME_PREFIX,
-    }),
-  );
 
   app.use(
     createVenueRouter({

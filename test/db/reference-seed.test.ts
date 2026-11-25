@@ -1,6 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import type { DbPool } from '../../src/db/pool.js';
-import { seedFirstVenue } from '../../src/db/seed/reference-data.js';
+import {
+  ensureDefaultVenue,
+  FIRST_VENUE_ID,
+  seedFirstVenue,
+} from '../../src/db/seed/reference-data.js';
 
 describe('seedFirstVenue', () => {
   it('refuses to seed roles when no venue exists yet', async () => {
@@ -23,5 +27,23 @@ describe('seedFirstVenue with a venue', () => {
     expect(executed.some((sql) => sql.includes('INSERT IGNORE INTO identity_permissions'))).toBe(
       true,
     );
+  });
+});
+
+describe('ensureDefaultVenue', () => {
+  it('inserts the Bar Praza venue once and returns its id', async () => {
+    const executed: unknown[][] = [];
+    const pool = {
+      execute: (sql: string, values: unknown[]) => {
+        executed.push([sql, ...values]);
+        return Promise.resolve([[], []]);
+      },
+    } as unknown as DbPool;
+    await expect(ensureDefaultVenue(pool)).resolves.toBe(FIRST_VENUE_ID);
+    expect(executed[0]).toEqual([
+      'INSERT IGNORE INTO venue_venues (id, name) VALUES (?, ?)',
+      FIRST_VENUE_ID,
+      'Bar Praza',
+    ]);
   });
 });

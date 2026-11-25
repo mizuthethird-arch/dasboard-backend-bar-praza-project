@@ -104,14 +104,18 @@ describe('runMigrations (up)', () => {
 describe('migrateDown', () => {
   it('reverts the newest migrations, newest first, and removes their rows', async () => {
     const { pool, statements, ledger } = fakeMigrationPool(await fullLedger());
-    await migrateDown(pool, 2);
+    await migrateDown(pool, 3);
 
+    const restored = statements.filter((s) =>
+      s.includes('ADD CONSTRAINT fk_ordering_orders_taken_by'),
+    );
     const drops = statements.filter((s) => s.startsWith('DROP TABLE'));
+    expect(restored).toHaveLength(1);
     expect(drops[0]).toContain('ops_audit_log');
     expect(drops[1]).toContain('ordering_orders');
     expect(drops).toHaveLength(2);
     const files = await upFiles();
-    expect(ledger.rows.map((r) => r.name)).toEqual(files.slice(0, -2));
+    expect(ledger.rows.map((r) => r.name)).toEqual(files.slice(0, -3));
   });
 
   it('reverts everything applied when asked for more steps than exist', async () => {
