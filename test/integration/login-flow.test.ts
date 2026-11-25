@@ -7,6 +7,7 @@ import { createLogger } from '../../src/logger.js';
 import { createPool, type DbPool } from '../../src/db/pool.js';
 import { runMigrations } from '../../src/db/migrate.js';
 import { seedLoginFixtures, clearLoginFixtures } from '../helpers/login-fixtures.js';
+import { loginCsrf } from '../helpers/login-csrf.js';
 import { importSigningKey } from '../../src/auth/signing-keys.js';
 import {
   signStaffAccessToken,
@@ -78,6 +79,7 @@ async function login(): Promise<{
 }> {
   const res = await request(makeApp())
     .post(LOGIN)
+    .use(loginCsrf())
     .send({ email: 'encargado@example.com', password: PASSWORD });
   const lines = setCookies(res);
   return {
@@ -101,6 +103,7 @@ describe('staff login flow (integration)', () => {
   it('sets bp_s_at and bp_s_rt with the required attributes (assert on raw Set-Cookie)', async () => {
     const res = await request(makeApp())
       .post(LOGIN)
+      .use(loginCsrf())
       .send({ email: 'encargado@example.com', password: PASSWORD });
 
     expect(res.status).toBe(200);
@@ -124,9 +127,11 @@ describe('staff login flow (integration)', () => {
   it('returns 401 for a correct email with the wrong password (same body as unknown email)', async () => {
     const wrong = await request(makeApp())
       .post(LOGIN)
+      .use(loginCsrf())
       .send({ email: 'encargado@example.com', password: 'WrongPass!99' });
     const unknown = await request(makeApp())
       .post(LOGIN)
+      .use(loginCsrf())
       .send({ email: 'nobody-here@example.com', password: PASSWORD });
 
     expect(wrong.status).toBe(401);
@@ -137,6 +142,7 @@ describe('staff login flow (integration)', () => {
   it('returns 403 and no cookies for a valid user without staff membership', async () => {
     const res = await request(makeApp())
       .post(LOGIN)
+      .use(loginCsrf())
       .send({ email: 'customer@example.com', password: PASSWORD });
     expect(res.status).toBe(403);
     expect(setCookies(res)).toEqual([]);
@@ -145,6 +151,7 @@ describe('staff login flow (integration)', () => {
   it('accepts an email with surrounding whitespace and mixed case', async () => {
     const res = await request(makeApp())
       .post(LOGIN)
+      .use(loginCsrf())
       .send({ email: '  Encargado@Example.COM ', password: PASSWORD });
     expect(res.status).toBe(200);
   });
@@ -333,7 +340,7 @@ describe('refresh edge cases (integration)', () => {
         .post(REFRESH)
         .set(csrfHeaders({ bp_s_rt: 'any-token', bp_csrf: 'tok' }, 'tok'));
       expect(res.status).toBe(500);
-      expect((res.body as { error: { code: string } }).error.code).toBe('INTERNAL');
+      expect((res.body as { error: { code: string } }).error.code).toBe('internal');
       expect(res.text).not.toMatch(/ECONNREFUSED|127\.0\.0\.1|\.ts:/);
     } finally {
       await broken.end();
@@ -351,8 +358,8 @@ describe('me edge cases (integration)', () => {
       const res = await request(makeApp())
         .get(ME)
         .set('Cookie', cookieHeader({ bp_s_at: access }));
-      expect(res.status).toBe(401);
-      expect((res.body as { error: { code: string } }).error.code).toBe('session_expired');
+      expect(res.status).toBe(403);
+      expect((res.body as { error: { code: string } }).error.code).toBe('no_panel_access');
     } finally {
       await pool.query(`UPDATE identity_users SET deleted_at = NULL WHERE email = ?`, [
         'encargado@example.com',
@@ -405,7 +412,7 @@ describe('logout edge cases (integration)', () => {
         .post(LOGOUT)
         .set(csrfHeaders({ bp_s_rt: 'any-token', bp_csrf: 'tok' }, 'tok'));
       expect(res.status).toBe(500);
-      expect((res.body as { error: { code: string } }).error.code).toBe('INTERNAL');
+      expect((res.body as { error: { code: string } }).error.code).toBe('internal');
       expect(res.text).not.toMatch(/ECONNREFUSED|127\.0\.0\.1|\.ts:/);
     } finally {
       await broken.end();

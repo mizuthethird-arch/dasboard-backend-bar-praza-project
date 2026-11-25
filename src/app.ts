@@ -33,6 +33,13 @@ import { createOrdersService } from './orders/orders.service.js';
 import { createOrdersRouter } from './routes/orders.js';
 import { createTodayReport } from './reports/today-report.service.js';
 import { createReportsRouter } from './routes/reports.js';
+import { Redis } from 'ioredis';
+import { createAuthLimits } from './middleware/auth-limits.js';
+import {
+  createMemoryStore,
+  createValkeyStore,
+  type RateLimitStore,
+} from './middleware/rate-limit.js';
 
 export interface AppDeps {
   env: Env;
@@ -42,6 +49,8 @@ export interface AppDeps {
   mailer?: Mailer;
   /** Heartbeat interval of the console stream. Defaults to 25 seconds. */
   consoleHeartbeatMs?: number;
+  /** Defaults to Valkey at VALKEY_URL, or memory for a single instance. Tests share one between apps. */
+  rateLimitStore?: RateLimitStore;
 }
 
 interface SerializedRequestInput {
@@ -60,11 +69,23 @@ function isSafeRequestId(value: unknown): value is string {
   return typeof value === 'string' && HEX_UUID.test(value);
 }
 
-export function createApp({ env, logger, pool, mailer, consoleHeartbeatMs }: AppDeps): Express {
+function defaultRateLimitStore(env: Env): RateLimitStore {
+  if (env.VALKEY_URL === undefined) return createMemoryStore();
+  return createValkeyStore(new Redis(env.VALKEY_URL));
+}
+
+export function createApp({
+  env,
+  logger,
+  pool,
+  mailer,
+  consoleHeartbeatMs,
+  rateLimitStore,
+}: AppDeps): Express {
   const app = express();
 
   app.disable('x-powered-by');
-  app.set('trust proxy', 1);
+  app.set('trust proxy', env.TRUST_PROXY);
 
   app.use(
     pinoHttp({
@@ -85,6 +106,9 @@ export function createApp({ env, logger, pool, mailer, consoleHeartbeatMs }: App
   app.use(helmet());
 
   const allowedOrigins = env.CORS_ORIGINS;
+  // CSRF checks Origin against CSRF_ALLOWED_ORIGINS, or the CORS list when that is empty.
+  const csrfOrigins =
+    env.CSRF_ALLOWED_ORIGINS.length > 0 ? env.CSRF_ALLOWED_ORIGINS : allowedOrigins;
   app.use(
     cors({
       origin: (origin, callback) => {
@@ -118,6 +142,11 @@ export function createApp({ env, logger, pool, mailer, consoleHeartbeatMs }: App
       );
   });
 
+  const cookieOptions = { prefix: env.COOKIE_NAME_PREFIX, secure: env.COOKIE_SECURE };
+  const limits = createAuthLimits(
+    rateLimitStore ?? defaultRateLimitStore(env),
+    cookieSpec('device', cookieOptions).name,
+  );
   const permissionCache = createPermissionCache({ pool });
   const sessions = createSessionService({
     pool,
@@ -167,6 +196,7 @@ export function createApp({ env, logger, pool, mailer, consoleHeartbeatMs }: App
 
   app.use(
     createStaffAuthRouter({
+      limits,
       selfPins,
       pool,
       sessions,
@@ -190,20 +220,21 @@ export function createApp({ env, logger, pool, mailer, consoleHeartbeatMs }: App
       },
       accessTtlSeconds: env.STAFF_ACCESS_TTL_SECONDS,
       refreshTtlSeconds: env.STAFF_REFRESH_TTL_SECONDS,
-      csrfAllowedOrigins: allowedOrigins,
+      csrfAllowedOrigins: csrfOrigins,
       permissionsForRole: (roleKey: string) => permissionCache.get(roleKey),
     }),
   );
 
   app.use(
     createStaffPasswordRouter({
+      limits,
       service: createPasswordResetService({
         pool,
         mailer: staffMailer,
         panelUrl: env.PANEL_URL,
         audit: staffAudit,
       }),
-      csrfAllowedOrigins: allowedOrigins,
+      csrfAllowedOrigins: csrfOrigins,
       cookiePrefix: env.COOKIE_NAME_PREFIX,
     }),
   );
@@ -212,7 +243,7 @@ export function createApp({ env, logger, pool, mailer, consoleHeartbeatMs }: App
     createVenueRouter({
       service: createVenueStatusService({ pool, hub: eventHub, audit: staffAudit }),
       guard: (permission) => requireStaff(staffAuth, permission),
-      csrfAllowedOrigins: allowedOrigins,
+      csrfAllowedOrigins: csrfOrigins,
       cookiePrefix: env.COOKIE_NAME_PREFIX,
     }),
   );

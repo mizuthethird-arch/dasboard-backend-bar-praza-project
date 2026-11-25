@@ -3,6 +3,8 @@ import request from 'supertest';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { PasswordResetService, ResetResult } from '../../src/auth/password-reset.service.js';
 import { createStaffPasswordRouter } from '../../src/routes/staff-password.js';
+import { createAuthLimits } from '../../src/middleware/auth-limits.js';
+import { createMemoryStore } from '../../src/middleware/rate-limit.js';
 import { errorHandler } from '../../src/middleware/error-handler.js';
 
 // The router with a scripted service: every outcome maps to its status, and an
@@ -21,7 +23,14 @@ const service = { forgot, reset } as unknown as PasswordResetService;
 function makeApp(cookiePrefix?: '' | '__Host-'): express.Express {
   const app = express();
   app.use(express.json());
-  app.use(createStaffPasswordRouter({ service, csrfAllowedOrigins: [ORIGIN], cookiePrefix }));
+  app.use(
+    createStaffPasswordRouter({
+      limits: createAuthLimits(createMemoryStore(), 'bp_dev'),
+      service,
+      csrfAllowedOrigins: [ORIGIN],
+      cookiePrefix,
+    }),
+  );
   app.use(errorHandler);
   return app;
 }
@@ -47,16 +56,17 @@ describe('POST forgot, scripted outcomes', () => {
   });
 
   it('answers 429 when the service limits the request', async () => {
-    forgot.mockResolvedValueOnce('rate_limited');
+    forgot.mockResolvedValueOnce({ outcome: 'rate_limited', retryAfterSeconds: 3600 });
     const res = await post(FORGOT, { email: 'owner@example.com' });
     expect(res.status).toBe(429);
-    expect(res.body).toHaveProperty('error.code', 'RATE_LIMITED');
+    expect(res.headers['retry-after']).toBe('3600');
+    expect(res.body).toHaveProperty('error.code', 'rate_limited');
   });
 
   it('answers 400 for a malformed email without calling the service', async () => {
     const res = await post(FORGOT, { email: 'not-an-email' });
     expect(res.status).toBe(400);
-    expect(res.body).toHaveProperty('error.code', 'VALIDATION_ERROR');
+    expect(res.body).toHaveProperty('error.code', 'validation_error');
     expect(forgot).not.toHaveBeenCalled();
   });
 
@@ -84,12 +94,22 @@ describe('POST reset, scripted outcomes', () => {
     ['invalid_link', 400, 'invalid_link'],
     ['link_expired', 410, 'link_expired'],
     ['no_panel_access', 403, 'no_panel_access'],
-    ['rate_limited', 429, 'RATE_LIMITED'],
+    ['rate_limited', 429, 'rate_limited'],
   ])('maps %s to %i', async (reason, status, code) => {
-    reset.mockResolvedValueOnce({ ok: false, reason });
+    reset.mockResolvedValueOnce(
+      reason === 'rate_limited'
+        ? { ok: false, reason, retryAfterSeconds: 900 }
+        : { ok: false, reason },
+    );
     const res = await post(RESET, BODY);
     expect(res.status).toBe(status);
     expect(res.body).toHaveProperty('error.code', code);
+  });
+
+  it('sends the Retry-After of the limit that tripped on reset', async () => {
+    reset.mockResolvedValueOnce({ ok: false, reason: 'rate_limited', retryAfterSeconds: 900 });
+    const res = await post(RESET, BODY);
+    expect(res.headers['retry-after']).toBe('900');
   });
 
   it('answers 422 weak_password with the reasons', async () => {
@@ -108,7 +128,7 @@ describe('POST reset, scripted outcomes', () => {
   it('answers 400 for a body without a new password, without calling the service', async () => {
     const res = await post(RESET, { token: 'a'.repeat(43) });
     expect(res.status).toBe(400);
-    expect(res.body).toHaveProperty('error.code', 'VALIDATION_ERROR');
+    expect(res.body).toHaveProperty('error.code', 'validation_error');
     expect(reset).not.toHaveBeenCalled();
   });
 

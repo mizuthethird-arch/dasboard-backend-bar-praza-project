@@ -1,5 +1,6 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import request from 'supertest';
+import { loginCsrf } from '../helpers/login-csrf.js';
 import { randomUUID } from 'node:crypto';
 import { Writable } from 'node:stream';
 import argon2 from 'argon2';
@@ -142,6 +143,7 @@ async function csrfToken(): Promise<string> {
 async function passwordSession(): Promise<{ access: string; device: string }> {
   const res = await request(makeApp())
     .post(LOGIN)
+    .use(loginCsrf())
     .set('Origin', ORIGIN)
     .send({ email: OWNER, password: PASSWORD, remember_device: true });
   expect(res.status).toBe(200);
@@ -266,7 +268,7 @@ describe('PUT /api/v1/staff/me/pin', () => {
     const session = await passwordSession();
     const res = await selfPin(undefined, { access: session.access, device: session.device });
     expect(res.status).toBe(400);
-    expect(res.body).toHaveProperty('error.code', 'VALIDATION_ERROR');
+    expect(res.body).toHaveProperty('error.code', 'validation_error');
   });
 
   it('answers 403 csrf when the CSRF header is missing or the Origin is wrong', async () => {
@@ -297,7 +299,8 @@ describe('PUT /api/v1/staff/me/pin', () => {
     }
     const limited = await selfPin(NEW_PIN, { access: session.access, device: session.device });
     expect(limited.status).toBe(429);
-    expect(limited.body).toHaveProperty('error.code', 'RATE_LIMITED');
+    expect(limited.body).toHaveProperty('error.code', 'rate_limited');
+    expect(limited.headers['retry-after']).toBe('3600');
   });
 
   it('never writes the PIN to the logs, the responses, or the audit entries', async () => {

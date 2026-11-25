@@ -9,8 +9,10 @@ import {
 } from '../auth/dto/password-reset.dto.js';
 import type { PasswordResetService } from '../auth/password-reset.service.js';
 import { pickLocale } from '../mail/templates/layout.js';
+import type { AuthLimits } from '../middleware/auth-limits.js';
 
 export interface StaffPasswordRouterDeps {
+  limits: AuthLimits;
   service: PasswordResetService;
   csrfAllowedOrigins: ReadonlyArray<string>;
   /** Prefix of the bp_csrf cookie: '' or '__Host-'. */
@@ -35,6 +37,7 @@ export function createStaffPasswordRouter(deps: StaffPasswordRouterDeps): Router
   router.post(
     '/api/v1/staff/auth/password/forgot',
     csrf,
+    deps.limits.forgot,
     requestContext(),
     async (req: Request, res: Response, next: NextFunction): Promise<void> => {
       try {
@@ -42,7 +45,7 @@ export function createStaffPasswordRouter(deps: StaffPasswordRouterDeps): Router
         const parsed = passwordForgotSchema.safeParse(req.body);
         if (!parsed.success) {
           res.status(400).json({
-            error: { code: 'VALIDATION_ERROR', message: PASSWORD_FORGOT_VALIDATION_MESSAGE },
+            error: { code: 'validation_error', message: PASSWORD_FORGOT_VALIDATION_MESSAGE },
           });
           return;
         }
@@ -53,9 +56,10 @@ export function createStaffPasswordRouter(deps: StaffPasswordRouterDeps): Router
           ipHash: context.ipHash,
           locale: pickLocale(req.headers['accept-language']),
         });
-        if (outcome === 'rate_limited') {
+        if (typeof outcome !== 'string') {
+          res.setHeader('Retry-After', String(outcome.retryAfterSeconds));
           res.status(429).json({
-            error: { code: 'RATE_LIMITED', message: 'Too many requests. Try again later.' },
+            error: { code: 'rate_limited', message: 'Too many requests. Try again later.' },
           });
           return;
         }
@@ -70,6 +74,7 @@ export function createStaffPasswordRouter(deps: StaffPasswordRouterDeps): Router
   router.post(
     '/api/v1/staff/auth/password/reset',
     csrf,
+    deps.limits.reset,
     requestContext(),
     async (req: Request, res: Response, next: NextFunction): Promise<void> => {
       try {
@@ -77,7 +82,7 @@ export function createStaffPasswordRouter(deps: StaffPasswordRouterDeps): Router
         const parsed = passwordResetSchema.safeParse(req.body);
         if (!parsed.success) {
           res.status(400).json({
-            error: { code: 'VALIDATION_ERROR', message: PASSWORD_RESET_VALIDATION_MESSAGE },
+            error: { code: 'validation_error', message: PASSWORD_RESET_VALIDATION_MESSAGE },
           });
           return;
         }
@@ -109,8 +114,9 @@ export function createStaffPasswordRouter(deps: StaffPasswordRouterDeps): Router
             });
             return;
           case 'rate_limited':
+            res.setHeader('Retry-After', String(result.retryAfterSeconds));
             res.status(429).json({
-              error: { code: 'RATE_LIMITED', message: 'Too many attempts. Try again later.' },
+              error: { code: 'rate_limited', message: 'Too many attempts. Try again later.' },
             });
             return;
           case 'weak_password':

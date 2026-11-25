@@ -4,16 +4,17 @@ import type { AuditLogger } from '../audit/audit-logger.js';
 import type { DbPool } from '../db/pool.js';
 import { loginStaff, type LoginDeps } from '../auth/login.service.js';
 import { loginRequestSchema, LOGIN_VALIDATION_MESSAGE } from '../auth/dto/login-request.dto.js';
-import { toLoginResponseDto } from '../auth/dto/login-response.dto.js';
+import { toLoginResponseDto, type SessionGrant } from '../auth/dto/login-response.dto.js';
 import type { SessionService } from '../auth/session.service.js';
 import type { RefreshTokenService } from '../auth/refresh-token.service.js';
-import { createLoginLimiter } from '../middleware/rate-limit.js';
+import type { AuthLimits } from '../middleware/auth-limits.js';
 import { requestContext, type RequestContext } from '../middleware/request-context.js';
 import {
   requireStaff,
   type StaffAuthDeps,
   type StaffPrincipal,
 } from '../middleware/require-staff.js';
+import { decodeJwt } from 'jose';
 import { parseCookies } from '../middleware/cookies.js';
 import { csrfProtection } from '../middleware/csrf.js';
 import {
@@ -58,6 +59,7 @@ export interface StaffSigningConfig {
 }
 
 export interface StaffAuthRouterDeps {
+  limits: AuthLimits;
   pool: DbPool;
   sessions: SessionService;
   refreshTokens: RefreshTokenService;
@@ -102,7 +104,6 @@ const DEVICE_REVOKED = { error: { code: 'device_revoked', message: 'Device is no
 
 export function createStaffAuthRouter(deps: StaffAuthRouterDeps): Router {
   const router = Router();
-  const loginLimiter = createLoginLimiter();
   const loginDeps: LoginDeps = { pool: deps.pool, sessions: deps.sessions, audit: deps.audit };
   const accessSpec: CookieSpec = cookieSpec('staff_access', deps.cookies, {
     maxAgeSeconds: deps.accessTtlSeconds,
@@ -119,11 +120,16 @@ export function createStaffAuthRouter(deps: StaffAuthRouterDeps): Router {
     allowedOrigins: deps.csrfAllowedOrigins,
     csrfCookieName,
   });
-  const requireAuth = requireStaff({
+  const staffAuthDeps: StaffAuthDeps = {
     accessCookieName: accessSpec.name,
     verifyAccess: async (token) => verifyStaffAccessToken(token, verifyConfig(deps)),
     isSessionAndStaffActive: (sid, stf) => deps.sessions.isActive(sid, stf),
+    isStaffDeactivated: (sid: string, stf: string) => deps.sessions.isStaffDeactivated(sid, stf),
     permissionsForRole: deps.permissionsForRole,
+  };
+  const requireAuth = requireStaff(staffAuthDeps);
+  const requireAuthOrNoPanelAccess = requireStaff(staffAuthDeps, undefined, {
+    deactivatedStaffIs403: true,
   });
 
   /** Sets the access, refresh and CSRF cookies in one header. CSRF is readable by JS. */
@@ -149,6 +155,19 @@ export function createStaffAuthRouter(deps: StaffAuthRouterDeps): Router {
     ]);
   }
 
+  /** Expiry of the access token the guard already verified. */
+  function accessExpiry(req: Request): Date {
+    const token = String(parseCookies(req.headers.cookie).get(accessSpec.name));
+    return new Date(Number(decodeJwt(token).exp) * 1000);
+  }
+
+  async function grantFor(role: string): Promise<SessionGrant> {
+    return {
+      permissions: await deps.permissionsForRole(role),
+      expiresAt: new Date(Date.now() + deps.accessTtlSeconds * 1000),
+    };
+  }
+
   function issueAccessToken(claims: StaffAccessClaims): Promise<string> {
     return signStaffAccessToken(claims, verifyConfig(deps), deps.accessTtlSeconds);
   }
@@ -168,8 +187,11 @@ export function createStaffAuthRouter(deps: StaffAuthRouterDeps): Router {
         return;
       case 'locked':
         res.status(423).json({
-          error: { code: 'locked', message: 'PIN temporarily locked' },
-          locked_until: failure.lockedUntil.toISOString(),
+          error: {
+            code: 'locked',
+            message: 'PIN temporarily locked',
+            locked_until: failure.lockedUntil.toISOString(),
+          },
         });
         return;
       case 'no_pin':
@@ -179,8 +201,7 @@ export function createStaffAuthRouter(deps: StaffAuthRouterDeps): Router {
         return;
       case 'wrong_pin':
         res.status(401).json({
-          error: { code: 'wrong_pin', message: 'Wrong PIN' },
-          attempts_left: failure.attemptsLeft,
+          error: { code: 'wrong_pin', message: 'Wrong PIN', attempts_left: failure.attemptsLeft },
         });
         return;
     }
@@ -189,7 +210,8 @@ export function createStaffAuthRouter(deps: StaffAuthRouterDeps): Router {
   // ── POST /api/v1/staff/auth/login ─────────────────────────────────────────
   router.post(
     '/api/v1/staff/auth/login',
-    loginLimiter,
+    csrf,
+    deps.limits.login,
     requestContext(),
     async (req: Request, res: Response, next: NextFunction): Promise<void> => {
       try {
@@ -197,7 +219,7 @@ export function createStaffAuthRouter(deps: StaffAuthRouterDeps): Router {
         if (!parsed.success) {
           res
             .status(400)
-            .json({ error: { code: 'VALIDATION_ERROR', message: LOGIN_VALIDATION_MESSAGE } });
+            .json({ error: { code: 'validation_error', message: LOGIN_VALIDATION_MESSAGE } });
           return;
         }
 
@@ -209,14 +231,14 @@ export function createStaffAuthRouter(deps: StaffAuthRouterDeps): Router {
         );
         if (!result.ok) {
           if (result.error.kind === 'no_staff_access') {
-            res
-              .status(403)
-              .json({ error: { code: 'FORBIDDEN', message: 'No panel access for this account' } });
+            res.status(403).json({
+              error: { code: 'no_panel_access', message: 'No panel access for this account' },
+            });
             return;
           }
           res
             .status(401)
-            .json({ error: { code: 'INVALID_CREDENTIALS', message: 'Invalid credentials' } });
+            .json({ error: { code: 'invalid_credentials', message: 'Invalid credentials' } });
           return;
         }
 
@@ -251,7 +273,9 @@ export function createStaffAuthRouter(deps: StaffAuthRouterDeps): Router {
         }
 
         setAuthCookies(res, { access, refresh: refresh.token, csrf: randomToken(), device });
-        res.status(200).json(toLoginResponseDto(result.user, result.staff));
+        res
+          .status(200)
+          .json(toLoginResponseDto(result.user, result.staff, await grantFor(result.staff.role)));
       } catch (error) {
         next(error);
       }
@@ -261,7 +285,7 @@ export function createStaffAuthRouter(deps: StaffAuthRouterDeps): Router {
   // ── GET /api/v1/staff/auth/me ──────────────────────────────────────────────
   router.get(
     '/api/v1/staff/auth/me',
-    requireAuth,
+    requireAuthOrNoPanelAccess,
     async (req: Request, res: Response, next: NextFunction): Promise<void> => {
       try {
         const principal = (req as AuthenticatedRequest).staff;
@@ -269,9 +293,9 @@ export function createStaffAuthRouter(deps: StaffAuthRouterDeps): Router {
         const staff = await findStaffById(deps.pool, principal.staffId);
         const venue = await findVenueById(deps.pool, principal.venueId);
         if (!user || !staff || !venue) {
-          // The token is structurally valid but no longer maps to a live account:
-          // this is a dead session, not a permission problem.
-          res.status(401).json(ERROR_SESSION_EXPIRED);
+          res.status(403).json({
+            error: { code: 'no_panel_access', message: 'No panel access for this account' },
+          });
           return;
         }
         res.setHeader('Cache-Control', 'no-store');
@@ -287,6 +311,7 @@ export function createStaffAuthRouter(deps: StaffAuthRouterDeps): Router {
             sessionId: principal.sessionId,
             authMethod: principal.amr,
             hasPin: (await findStaffPin(deps.pool, principal.staffId)) !== null,
+            expiresAt: accessExpiry(req),
           }),
         );
       } catch (error) {
@@ -366,6 +391,7 @@ export function createStaffAuthRouter(deps: StaffAuthRouterDeps): Router {
   router.post(
     '/api/v1/staff/auth/magic-link',
     csrf,
+    deps.limits.magicLink,
     requestContext(),
     async (req: Request, res: Response, next: NextFunction): Promise<void> => {
       try {
@@ -374,7 +400,7 @@ export function createStaffAuthRouter(deps: StaffAuthRouterDeps): Router {
         if (!parsed.success) {
           res
             .status(400)
-            .json({ error: { code: 'VALIDATION_ERROR', message: MAGIC_LINK_VALIDATION_MESSAGE } });
+            .json({ error: { code: 'validation_error', message: MAGIC_LINK_VALIDATION_MESSAGE } });
           return;
         }
 
@@ -385,9 +411,10 @@ export function createStaffAuthRouter(deps: StaffAuthRouterDeps): Router {
           locale: pickLocale(req.headers['accept-language']),
           rememberDevice: parsed.data.remember_device === true,
         });
-        if (outcome === 'rate_limited') {
+        if (typeof outcome !== 'string') {
+          res.setHeader('Retry-After', String(outcome.retryAfterSeconds));
           res.status(429).json({
-            error: { code: 'RATE_LIMITED', message: 'Too many requests. Try again later.' },
+            error: { code: 'rate_limited', message: 'Too many requests. Try again later.' },
           });
           return;
         }
@@ -404,6 +431,7 @@ export function createStaffAuthRouter(deps: StaffAuthRouterDeps): Router {
   router.post(
     '/api/v1/staff/auth/magic-link/verify',
     csrf,
+    deps.limits.magicLinkVerify,
     requestContext(),
     async (req: Request, res: Response, next: NextFunction): Promise<void> => {
       try {
@@ -411,7 +439,7 @@ export function createStaffAuthRouter(deps: StaffAuthRouterDeps): Router {
         const parsed = magicLinkVerifySchema.safeParse(req.body);
         if (!parsed.success) {
           res.status(400).json({
-            error: { code: 'VALIDATION_ERROR', message: MAGIC_LINK_VERIFY_VALIDATION_MESSAGE },
+            error: { code: 'validation_error', message: MAGIC_LINK_VERIFY_VALIDATION_MESSAGE },
           });
           return;
         }
@@ -437,12 +465,16 @@ export function createStaffAuthRouter(deps: StaffAuthRouterDeps): Router {
             res.status(400).json({ error: { code: 'invalid_link', message: 'Link is not valid' } });
           } else if (result.reason === 'invalid_code') {
             res.status(400).json({
-              error: { code: 'invalid_code', message: 'Code is not valid' },
-              attempts_left: result.attemptsLeft ?? 0,
+              error: {
+                code: 'invalid_code',
+                message: 'Code is not valid',
+                attempts_left: result.attemptsLeft ?? 0,
+              },
             });
           } else if (result.reason === 'rate_limited') {
+            res.setHeader('Retry-After', String(result.retryAfterSeconds));
             res.status(429).json({
-              error: { code: 'RATE_LIMITED', message: 'Too many attempts. Try again later.' },
+              error: { code: 'rate_limited', message: 'Too many attempts. Try again later.' },
             });
           } else if (result.reason === 'link_expired') {
             res
@@ -477,11 +509,15 @@ export function createStaffAuthRouter(deps: StaffAuthRouterDeps): Router {
         });
         // Same body as a password sign-in, which the staff app already reads.
         res.status(200).json(
-          toLoginResponseDto(signIn.user, {
-            id: signIn.staff.id,
-            venueId: signIn.staff.venueId,
-            role: signIn.staff.roleKey,
-          }),
+          toLoginResponseDto(
+            signIn.user,
+            {
+              id: signIn.staff.id,
+              venueId: signIn.staff.venueId,
+              role: signIn.staff.roleKey,
+            },
+            await grantFor(signIn.staff.roleKey),
+          ),
         );
       } catch (error) {
         next(error);
@@ -515,7 +551,7 @@ export function createStaffAuthRouter(deps: StaffAuthRouterDeps): Router {
         if (!parsed.success) {
           res
             .status(400)
-            .json({ error: { code: 'VALIDATION_ERROR', message: SELF_PIN_VALIDATION_MESSAGE } });
+            .json({ error: { code: 'validation_error', message: SELF_PIN_VALIDATION_MESSAGE } });
           return;
         }
 
@@ -537,8 +573,9 @@ export function createStaffAuthRouter(deps: StaffAuthRouterDeps): Router {
           deviceId,
         });
         if (!result.ok && result.reason === 'rate_limited') {
+          res.setHeader('Retry-After', String(result.retryAfterSeconds));
           res.status(429).json({
-            error: { code: 'RATE_LIMITED', message: 'Too many attempts. Try again later.' },
+            error: { code: 'rate_limited', message: 'Too many attempts. Try again later.' },
           });
           return;
         }
@@ -565,6 +602,7 @@ export function createStaffAuthRouter(deps: StaffAuthRouterDeps): Router {
   router.post(
     '/api/v1/staff/auth/pin',
     csrf,
+    deps.limits.pin,
     requestContext(),
     async (req: Request, res: Response, next: NextFunction): Promise<void> => {
       try {
@@ -573,7 +611,7 @@ export function createStaffAuthRouter(deps: StaffAuthRouterDeps): Router {
         if (!parsed.success) {
           res
             .status(400)
-            .json({ error: { code: 'VALIDATION_ERROR', message: PIN_VALIDATION_MESSAGE } });
+            .json({ error: { code: 'validation_error', message: PIN_VALIDATION_MESSAGE } });
           return;
         }
 
@@ -635,6 +673,7 @@ export function createStaffAuthRouter(deps: StaffAuthRouterDeps): Router {
             toLoginResponseDto(
               { id: user.id, email: user.email, displayName: user.displayName },
               { id: staff.id, venueId: staff.venueId, role: staff.roleKey },
+              await grantFor(staff.roleKey),
             ),
           );
       } catch (error) {
@@ -647,6 +686,7 @@ export function createStaffAuthRouter(deps: StaffAuthRouterDeps): Router {
   router.post(
     '/api/v1/staff/auth/refresh',
     csrf,
+    deps.limits.refresh,
     requestContext(),
     async (req: Request, res: Response, next: NextFunction): Promise<void> => {
       try {

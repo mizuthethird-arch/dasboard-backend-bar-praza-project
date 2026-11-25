@@ -1,0 +1,65 @@
+name: deploy-image
+description: Pull the image on the VPS, run migrations before the new container takes traffic, then smoke-test.
+
+inputs:
+  image:
+    description: Full image reference, tagged with the commit SHA
+    required: true
+  app-url:
+    description: Public base URL to smoke-test
+    required: true
+  deploy-host:
+    description: VPS host name or address
+    required: true
+  deploy-user:
+    description: SSH user on the VPS
+    required: true
+  deploy-ssh-key:
+    description: Private key for the SSH user
+    required: true
+
+runs:
+  using: composite
+  steps:
+    - name: Deploy on the VPS
+      shell: bash
+      env:
+        IMAGE: ${{ inputs.image }}
+        DEPLOY_HOST: ${{ inputs.deploy-host }}
+        DEPLOY_USER: ${{ inputs.deploy-user }}
+        DEPLOY_SSH_KEY: ${{ inputs.deploy-ssh-key }}
+      run: |
+        set -euo pipefail
+        install -m 700 -d ~/.ssh
+        printf '%s\n' "$DEPLOY_SSH_KEY" > ~/.ssh/deploy_key
+        chmod 600 ~/.ssh/deploy_key
+        ssh-keyscan -H "$DEPLOY_HOST" >> ~/.ssh/known_hosts 2>/dev/null
+        # Pull, migrate in a one-off container, then replace the API. The migration runs
+        # before the new container takes traffic. Migrations only go up here.
+        ssh -i ~/.ssh/deploy_key "$DEPLOY_USER@$DEPLOY_HOST" bash -s -- "$IMAGE" <<'REMOTE'
+        set -euo pipefail
+        cd /opt/bar-praza
+        export IMAGE="$1"
+        docker compose -f compose.prod.yaml pull api
+        docker compose -f compose.prod.yaml run --rm api node dist/db/migrate-cli.js up
+        docker compose -f compose.prod.yaml up -d --force-recreate api
+        REMOTE
+        rm -f ~/.ssh/deploy_key
+
+    - name: Set up Node
+      uses: actions/setup-node@v4
+      with:
+        node-version: 22.23.4
+
+    - name: Install tooling for the smoke test
+      shell: bash
+      run: |
+        corepack enable
+        corepack prepare pnpm@12.16.1 --activate
+        pnpm install --frozen-lockfile --ignore-scripts
+
+    - name: Smoke-test the deployed app
+      shell: bash
+      env:
+        SMOKE_BASE_URL: ${{ inputs.app-url }}
+      run: pnpm exec tsx scripts/smoke.ts

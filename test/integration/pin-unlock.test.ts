@@ -10,6 +10,7 @@ import { createPool, type DbPool } from '../../src/db/pool.js';
 import { runMigrations } from '../../src/db/migrate.js';
 import { createPinService } from '../../src/auth/pin.service.js';
 import { seedLoginFixtures, clearLoginFixtures, VENUE_ID } from '../helpers/login-fixtures.js';
+import { loginCsrf } from '../helpers/login-csrf.js';
 
 // PIN unlock of a remembered device against a real MySQL.
 
@@ -94,6 +95,7 @@ function sha256(value: string): Buffer {
 async function rememberDevice(): Promise<string> {
   const res = await request(makeApp())
     .post(LOGIN)
+    .use(loginCsrf())
     .send({ email: EMAIL, password: PASSWORD, remember_device: true });
   const token = cookieValue(setCookies(res), DEVICE_COOKIE);
   if (token === undefined) throw new Error('login did not set the device cookie');
@@ -165,12 +167,12 @@ describe('POST /api/v1/staff/auth/pin', () => {
     expect(errorCode(after.body)).toBe('device_revoked');
   });
 
-  it('returns 401 wrong_pin with attempts_left at the top level', async () => {
+  it('returns 401 wrong_pin with attempts_left inside the error object', async () => {
     const token = await rememberDevice();
     const res = await unlock(token, '9999');
     expect(res.status).toBe(401);
     expect(errorCode(res.body)).toBe('wrong_pin');
-    expect((res.body as { attempts_left: number }).attempts_left).toBe(4);
+    expect((res.body as { error: { attempts_left: number } }).error.attempts_left).toBe(4);
   });
 
   it('locks the device after 5 wrong PINs and rejects a correct PIN while locked', async () => {
@@ -181,7 +183,9 @@ describe('POST /api/v1/staff/auth/pin', () => {
     const fifth = await unlock(token, '9999');
     expect(fifth.status).toBe(423);
     expect(errorCode(fifth.body)).toBe('locked');
-    expect((fifth.body as { locked_until: string }).locked_until).toEqual(expect.any(String));
+    expect((fifth.body as { error: { locked_until: string } }).error.locked_until).toEqual(
+      expect.any(String),
+    );
 
     const correct = await unlock(token, PIN);
     expect(correct.status).toBe(423);
@@ -227,8 +231,7 @@ describe('POST /api/v1/staff/auth/pin', () => {
 
     const login = await request(makeApp())
       .post(LOGIN)
-      .set('Origin', ORIGIN)
-      .set('Cookie', `${DEVICE_COOKIE}=${token}`)
+      .use(loginCsrf(`${DEVICE_COOKIE}=${token}`))
       .send({ email: EMAIL, password: PASSWORD, remember_device: true });
     expect(login.status).toBe(200);
     const newToken = cookieValue(setCookies(login), DEVICE_COOKIE) ?? '';
@@ -276,6 +279,6 @@ describe('POST /api/v1/staff/auth/pin', () => {
     const token = await rememberDevice();
     const res = await unlock(token, 'abc');
     expect(res.status).toBe(400);
-    expect(errorCode(res.body)).toBe('VALIDATION_ERROR');
+    expect(errorCode(res.body)).toBe('validation_error');
   });
 });
