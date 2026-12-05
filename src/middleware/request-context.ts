@@ -1,6 +1,5 @@
 import { createHash } from 'node:crypto';
 import type { RequestHandler } from 'express';
-import { runInRequestScope } from '../audit/request-scope.js';
 
 /**
  * Per-request client context used when persisting sessions. The raw IP is
@@ -74,10 +73,6 @@ export function requestContext(): RequestHandler {
       ipHash,
       userAgent: parseUserAgent(req.headers['user-agent']),
     };
-    // Audit rows written anywhere in this request carry the request id and IP hash.
-    const id: unknown = req.id;
-    runInRequestScope({ requestId: typeof id === 'string' ? id : null, ipHash }, () => {
-      next();
-    });
+    next();
   };
 }

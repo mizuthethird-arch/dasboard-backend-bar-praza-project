@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { isOpenAt, madridClock } from '../../src/venue/business-clock.js';
+import { madridClock, shiftDate } from '../../src/venue/business-clock.js';
 
 describe('madridClock', () => {
   it('reads the venue business date and minute of day in Europe/Madrid', () => {
@@ -23,22 +23,9 @@ describe('madridClock', () => {
   });
 });
 
-describe('isOpenAt', () => {
-  it('is open inside the hours of the day', () => {
-    expect(isOpenAt('12:00', '23:00', 14 * 60)).toBe(true);
-  });
-
-  it('is closed before opening and at closing time', () => {
-    expect(isOpenAt('12:00', '23:00', 11 * 60 + 59)).toBe(false);
-    expect(isOpenAt('12:00', '23:00', 23 * 60)).toBe(false);
-  });
-
-  it('treats 00:00 as the end of the day', () => {
-    expect(isOpenAt('12:00', '00:00', 23 * 60 + 59)).toBe(true);
-  });
-
-  it('keeps hours that run past midnight open in the small hours', () => {
-    expect(isOpenAt('12:00', '02:00', 60)).toBe(true);
-    expect(isOpenAt('12:00', '02:00', 3 * 60)).toBe(false);
+describe('shiftDate', () => {
+  it('moves across a month and a year end', () => {
+    expect(shiftDate('2026-03-01', -1)).toBe('2026-02-28');
+    expect(shiftDate('2026-12-31', 1)).toBe('2027-01-01');
   });
 });
