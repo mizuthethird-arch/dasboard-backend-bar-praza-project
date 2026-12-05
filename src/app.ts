@@ -10,15 +10,12 @@ import type { DbPool } from './db/pool.js';
 import { pingDb } from './db/pool.js';
 import { errorHandler, notFoundHandler } from './middleware/error-handler.js';
 import { createPermissionCache } from './auth/permissions.js';
-import { createAuditLogger } from './audit/audit-logger.js';
 import { importSigningKey } from './auth/signing-keys.js';
 import { verifyStaffAccessToken } from './auth/staff-token.js';
 import { cookieSpec } from './auth/cookies.js';
 import { requireStaff, type StaffAuthDeps } from './middleware/require-staff.js';
 import { createEventHub } from './realtime/event-hub.js';
 import { createConsoleStream } from './realtime/console-stream.js';
-import { createVenueStatusService } from './venue/venue-status.service.js';
-import { createVenueRouter } from './routes/venue.js';
 import { createOrdersService } from './orders/orders.service.js';
 import { createOrdersRouter } from './routes/orders.js';
 import { createTodayReport } from './reports/today-report.service.js';
@@ -73,9 +70,6 @@ export function createApp({ env, logger, pool, consoleHeartbeatMs }: AppDeps): E
   app.use(helmet());
 
   const allowedOrigins = env.CORS_ORIGINS;
-  // CSRF checks Origin against CSRF_ALLOWED_ORIGINS, or the CORS list when that is empty.
-  const csrfOrigins =
-    env.CSRF_ALLOWED_ORIGINS.length > 0 ? env.CSRF_ALLOWED_ORIGINS : allowedOrigins;
   app.use(
     cors({
       origin: (origin, callback) => {
@@ -142,17 +136,6 @@ export function createApp({ env, logger, pool, consoleHeartbeatMs }: AppDeps): E
       heartbeatMs: consoleHeartbeatMs ?? 25_000,
     }),
   );
-  const staffAudit = createAuditLogger(logger);
-
-  app.use(
-    createVenueRouter({
-      service: createVenueStatusService({ pool, hub: eventHub, audit: staffAudit }),
-      guard: (permission) => requireStaff(staffAuth, permission),
-      csrfAllowedOrigins: csrfOrigins,
-      cookiePrefix: env.COOKIE_NAME_PREFIX,
-    }),
-  );
-
   const staffGuard = (permission?: string): RequestHandler => requireStaff(staffAuth, permission);
 
   app.use(

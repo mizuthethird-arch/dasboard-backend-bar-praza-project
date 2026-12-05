@@ -169,38 +169,6 @@ describe('CORS and request IDs', () => {
   });
 });
 
-describe('CSRF origins', () => {
-  const TOKEN = 'csrf-origin-test-value';
-  const pauseFrom = (app: ReturnType<typeof createApp>, origin: string): request.Test =>
-    request(app)
-      .post('/api/v1/venue/pause')
-      .set('Origin', origin)
-      .set('X-CSRF-Token', TOKEN)
-      .set('Cookie', `bp_csrf=${TOKEN}`);
-
-  it('checks Origin against CSRF_ALLOWED_ORIGINS when that list is set', async () => {
-    const app = createApp({
-      env: { ...env, CORS_ORIGINS: [], CSRF_ALLOWED_ORIGINS: ['https://panel.example'] },
-      logger,
-      pool,
-    });
-    expect((await pauseFrom(app, 'https://panel.example')).status).not.toBe(403);
-    const blocked = await pauseFrom(app, 'https://evil.example');
-    expect(blocked.status).toBe(403);
-    expect(errorCode(blocked.body)).toBe('csrf');
-  });
-
-  it('falls back to CORS_ORIGINS when CSRF_ALLOWED_ORIGINS is empty', async () => {
-    const app = createApp({
-      env: { ...env, CORS_ORIGINS: ['https://cors.example'], CSRF_ALLOWED_ORIGINS: [] },
-      logger,
-      pool,
-    });
-    expect((await pauseFrom(app, 'https://cors.example')).status).not.toBe(403);
-    expect((await pauseFrom(app, 'https://evil.example')).status).toBe(403);
-  });
-});
-
 describe('request logging', () => {
   it('logs method, url, request id and status code for each request', async () => {
     const lines: string[] = [];
