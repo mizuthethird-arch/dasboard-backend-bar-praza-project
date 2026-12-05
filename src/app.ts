@@ -23,6 +23,8 @@ export interface AppDeps {
   env: Env;
   logger: AppLogger;
   pool: DbPool;
+  /** True for a session that identity ended. Without it a token counts until it expires. */
+  isSessionRevoked?: (sessionId: string) => Promise<boolean>;
 }
 
 interface SerializedRequestInput {
@@ -41,7 +43,7 @@ function isSafeRequestId(value: unknown): value is string {
   return typeof value === 'string' && HEX_UUID.test(value);
 }
 
-export function createApp({ env, logger, pool }: AppDeps): Express {
+export function createApp({ env, logger, pool, isSessionRevoked }: AppDeps): Express {
   const app = express();
 
   app.disable('x-powered-by');
@@ -114,8 +116,8 @@ export function createApp({ env, logger, pool }: AppDeps): Express {
         audience: env.JWT_AUDIENCE_STAFF,
         clockSkewSeconds: env.JWT_CLOCK_SKEW_SECONDS,
       }),
-    // Sessions live in bp-identity since T041: a valid, unexpired token is enough here.
-    isSessionAndStaffActive: () => Promise.resolve(true),
+    /** Sessions live in bp-identity since T041, which lists the ones it ends in Valkey. */
+    isSessionAndStaffActive: async (sessionId) => !(await isSessionRevoked?.(sessionId)),
     permissionsForRole: (roleKey) => permissionCache.get(roleKey),
   };
   const staffGuard = (permission?: string): RequestHandler => requireStaff(staffAuth, permission);
