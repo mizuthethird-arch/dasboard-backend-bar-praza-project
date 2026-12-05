@@ -46,3 +46,29 @@ describe('staff guard of the app', () => {
     expect((await orders('not-a-token')).status).toBe(401);
   });
 });
+
+describe('a revoked session on the app routes', () => {
+  const get = (
+    token: string,
+    path: string,
+    isSessionRevoked: () => Promise<boolean>,
+  ): request.Test =>
+    request(createApp({ env, logger: createLogger('silent', silent), pool, isSessionRevoked }))
+      .get(path)
+      .set('Cookie', `bp_s_at=${token}`);
+
+  it.each(['/api/v1/orders', '/api/v1/reports/today'])('is refused on %s', async (path) => {
+    const token = await accessTokenFor(pool, env, 'encargado@example.com');
+    expect((await get(token, path, () => Promise.resolve(false))).status).toBe(200);
+    const res = await get(token, path, () => Promise.resolve(true));
+    expect(res.status).toBe(401);
+    expect(res.body).toHaveProperty('error.code', 'session_expired');
+  });
+
+  it('answers 500 without details when the list cannot be read', async () => {
+    const token = await accessTokenFor(pool, env, 'encargado@example.com');
+    const res = await get(token, '/api/v1/orders', () => Promise.reject(new Error('valkey down')));
+    expect(res.status).toBe(500);
+    expect(res.text).not.toContain('valkey');
+  });
+});
