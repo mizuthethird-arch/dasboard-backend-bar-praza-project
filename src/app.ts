@@ -14,8 +14,6 @@ import { importSigningKey } from './auth/signing-keys.js';
 import { verifyStaffAccessToken } from './auth/staff-token.js';
 import { cookieSpec } from './auth/cookies.js';
 import { requireStaff, type StaffAuthDeps } from './middleware/require-staff.js';
-import { createEventHub } from './realtime/event-hub.js';
-import { createConsoleStream } from './realtime/console-stream.js';
 import { createOrdersService } from './orders/orders.service.js';
 import { createOrdersRouter } from './routes/orders.js';
 import { createTodayReport } from './reports/today-report.service.js';
@@ -25,8 +23,6 @@ export interface AppDeps {
   env: Env;
   logger: AppLogger;
   pool: DbPool;
-  /** Heartbeat interval of the console stream. Defaults to 25 seconds. */
-  consoleHeartbeatMs?: number;
 }
 
 interface SerializedRequestInput {
@@ -45,7 +41,7 @@ function isSafeRequestId(value: unknown): value is string {
   return typeof value === 'string' && HEX_UUID.test(value);
 }
 
-export function createApp({ env, logger, pool, consoleHeartbeatMs }: AppDeps): Express {
+export function createApp({ env, logger, pool }: AppDeps): Express {
   const app = express();
 
   app.disable('x-powered-by');
@@ -104,11 +100,6 @@ export function createApp({ env, logger, pool, consoleHeartbeatMs }: AppDeps): E
   });
 
   const permissionCache = createPermissionCache({ pool });
-  const eventHub = createEventHub({
-    onError: (error) => {
-      logger.warn({ err: error }, 'console listener failed');
-    },
-  });
   const signingKeys = env.signingKeys.map(importSigningKey);
   const staffAuth: StaffAuthDeps = {
     accessCookieName: cookieSpec('staff_access', {
@@ -127,15 +118,6 @@ export function createApp({ env, logger, pool, consoleHeartbeatMs }: AppDeps): E
     isSessionAndStaffActive: () => Promise.resolve(true),
     permissionsForRole: (roleKey) => permissionCache.get(roleKey),
   };
-  app.set(
-    'consoleStream',
-    createConsoleStream({
-      ...staffAuth,
-      allowedOrigins,
-      hub: eventHub,
-      heartbeatMs: consoleHeartbeatMs ?? 25_000,
-    }),
-  );
   const staffGuard = (permission?: string): RequestHandler => requireStaff(staffAuth, permission);
 
   app.use(
