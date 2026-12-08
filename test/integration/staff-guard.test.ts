@@ -31,19 +31,19 @@ afterAll(async () => {
   await pool.end();
 });
 
-const orders = (token: string): request.Test =>
+const report = (token: string): request.Test =>
   request(createApp({ env, logger: createLogger('silent', silent), pool }))
-    .get('/api/v1/orders')
+    .get('/api/v1/reports/today')
     .set('Cookie', `bp_s_at=${token}`);
 
 describe('staff guard of the app', () => {
   it('lets a signed token with the permission of its role through', async () => {
-    const res = await orders(await accessTokenFor(pool, env, 'encargado@example.com'));
+    const res = await report(await accessTokenFor(pool, env, 'encargado@example.com'));
     expect(res.status).toBe(200);
   });
 
   it('refuses a token that does not verify', async () => {
-    expect((await orders('not-a-token')).status).toBe(401);
+    expect((await report('not-a-token')).status).toBe(401);
   });
 });
 
@@ -57,7 +57,8 @@ describe('a revoked session on the app routes', () => {
       .get(path)
       .set('Cookie', `bp_s_at=${token}`);
 
-  it.each(['/api/v1/orders', '/api/v1/reports/today'])('is refused on %s', async (path) => {
+  it('is refused', async () => {
+    const path = '/api/v1/reports/today';
     const token = await accessTokenFor(pool, env, 'encargado@example.com');
     expect((await get(token, path, () => Promise.resolve(false))).status).toBe(200);
     const res = await get(token, path, () => Promise.resolve(true));
@@ -65,9 +66,11 @@ describe('a revoked session on the app routes', () => {
     expect(res.body).toHaveProperty('error.code', 'session_expired');
   });
 
-  it('answers 500 without details when the list cannot be read', async () => {
+  it('answers 500 without details when the session list cannot be read', async () => {
     const token = await accessTokenFor(pool, env, 'encargado@example.com');
-    const res = await get(token, '/api/v1/orders', () => Promise.reject(new Error('valkey down')));
+    const res = await get(token, '/api/v1/reports/today', () =>
+      Promise.reject(new Error('valkey down')),
+    );
     expect(res.status).toBe(500);
     expect(res.text).not.toContain('valkey');
   });
