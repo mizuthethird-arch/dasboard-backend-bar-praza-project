@@ -1,0 +1,54 @@
+openapi: 3.1.0
+info:
+  title: Bar Praza Reports API
+  version: 1.0.0
+  description: |
+    The today report for the dashboard. Staff sessions use the bp_s_at
+    cookie. Times are ISO 8601 with the instant in UTC. Business dates are Madrid dates.
+    Demo orders are left out of the report. Errors use
+    { error: { code, message } }.
+servers:
+  - url: /api/v1
+paths:
+  /reports/today:
+    get:
+      summary: Today's counts and sales for the venue
+      description: |
+        Requires reports.view. The business day is the Madrid date today. Demo orders are left
+        out entirely. Cancelled orders count in orders.total and orders.cancelled but not in
+        revenue or the average ticket. average_ticket_cents is null when nothing has been billed.
+      operationId: reportsToday
+      tags: [reports]
+      security:
+        - staffAccessCookie: []
+      responses:
+        '200':
+          description: The report.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TodayReport'
+        '401':
+          description: No valid staff session.
+        '403':
+          description: No reports.view.
+components:
+  schemas:
+    TodayReport:
+      type: object
+      required: [business_date, orders, revenue_cents, app_sales_cents, average_ticket_cents]
+      properties:
+        business_date: { type: string, format: date }
+        orders:
+          type: object
+          required: [total, new, in_progress, ready, collected, cancelled]
+          properties:
+            total: { type: integer }
+            new: { type: integer }
+            in_progress: { type: integer, description: Orders in status preparing. }
+            ready: { type: integer }
+            collected: { type: integer }
+            cancelled: { type: integer }
+        revenue_cents: { type: integer }
+        app_sales_cents: { type: integer, description: Revenue from the app channel. }
+        average_ticket_cents: { type: [integer, 'null'] }

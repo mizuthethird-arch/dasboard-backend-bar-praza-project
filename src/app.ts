@@ -14,8 +14,6 @@ import { importSigningKey } from './auth/signing-keys.js';
 import { verifyStaffAccessToken } from './auth/staff-token.js';
 import { cookieSpec } from './auth/cookies.js';
 import { requireStaff, type StaffAuthDeps } from './middleware/require-staff.js';
-import { createOrdersService } from './orders/orders.service.js';
-import { createOrdersRouter } from './routes/orders.js';
 import { createTodayReport } from './reports/today-report.service.js';
 import { createReportsRouter } from './routes/reports.js';
 
@@ -123,10 +121,6 @@ export function createApp({ env, logger, pool, isSessionRevoked }: AppDeps): Exp
   const staffGuard = (permission?: string): RequestHandler => requireStaff(staffAuth, permission);
 
   app.use(
-    createOrdersRouter({
-      service: createOrdersService({ pool }),
-      guard: staffGuard,
-    }),
     createReportsRouter({
       report: createTodayReport({ pool }),
       guard: staffGuard,
